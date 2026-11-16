@@ -1,6 +1,6 @@
 {
   "name": "ai-agent-bell",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "AI Agent Bell: a loud alarm when your AI coding agent finishes, fails, or needs your input. Works with OpenCode, Claude Code, Codex CLI and any terminal tool. Global-only: zero project impact, never ships in your build. Local-only: no network, no usage tracking, zero dependencies.",
   "license": "MIT",
   "author": "Hemant Rao",
@@ -12,6 +12,16 @@
     "url": "https://github.com/hemant-rao/ai-agent-bell/issues"
   },
   "homepage": "https://github.com/hemant-rao/ai-agent-bell#readme",
+  "funding": [
+    {
+      "type": "odiobook",
+      "url": "https://odiobook.com"
+    },
+    {
+      "type": "individual",
+      "url": "https://github.com/sponsors/hemant-rao"
+    }
+  ],
   "keywords": [
     "opencode",
     "claude-code",

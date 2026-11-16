@@ -14,6 +14,8 @@ Works with **OpenCode**, **Claude Code**, **Codex CLI**, and any terminal tool. 
 
 **Safety & trust:** runs locally with zero dependencies — no network calls, no usage tracking, no install scripts, and it never reads or writes your project. See [Permissions & security](#permissions--security) and [SECURITY.md](./SECURITY.md).
 
+> **Sponsored by [Odio Book](https://odiobook.com)** — the all-in-one AI video & audio studio: AI video editing, auto subtitles, scene detection, voice generation and text-to-speech, all in the browser. Odio Book funds the time that goes into this package. **[Try it free →](https://odiobook.com)**
+
 ---
 
 ## Contents
@@ -355,6 +357,7 @@ No-Node fallback: `adapters/no-node-fallback.md`.
 
 ## Changelog
 
+- **1.0.8** — Documentation-only release: add Odio Book sponsorship sections and npm funding metadata. No runtime changes.
 - **1.0.7** — Security/trust pass with **no default behaviour change**: README "Permissions & security" + `SECURITY.md`; optional `keyStop` config (`--no-key-stop`, `config --key-stop off`, default remains on); PowerShell calls now use `-NonInteractive` and the desktop toast passes values as environment variables instead of interpolating them into a command; manual GitHub Actions workflow stages releases with npm provenance; `setup` ends with a green **AI AGENT BELL** success/trust banner (plain text when piped) and simpler English result lines. Tests cover the new config/flag paths and the banner.
 - **1.0.6** — OpenCode 2.x ringing fix (1.0.5 was silent on 2.x): finished turns ring from `session.execution.succeeded` and failures from `session.execution.failed` (2.x no longer emits `session.idle`/`session.status`). The host runs several plugin instances per server, so dupe suppression now claims through an exclusive lock file (temp dir) — one bell per completion instead of four overlapping alarms. Subagent (Task-tool child) completions, busy transitions and `form.cancelled` stay silent. Verified live on opencode 2.0.32: complete/question/error each ring exactly once; child sessions ring nothing. Release gate added the same day so the bell can never silently regress again: `npm run ring-check` (live acceptance — real sessions, process-verified single alarms, subagent-silence proof; multiple full passes on the clean build).
 - **1.0.5** — OpenCode 2.x support: the plugin now default-exports a V2 definition (`{ id, setup }`) and subscribes to the 2.x event stream (`ctx.event.subscribe`, payloads on `event.data`, `form.created` → question; `permission.asked` kept), fixing "Plugin must export a default definition with an id and an effect or setup function." The old V1 shape (named export returning an `event` hook) no longer loads on 2.x. Still works on opencode 1.18.29+ through the added `server()` entrypoint. npm plugin entry renamed to `index.mjs`. Verified live on opencode 2.0.32. Packaging hardening so this can never silently recur: `exports` map, `prepublishOnly` test gate, tarball-content check in the smoke suite, `npm run verify:opencode` live host check, and GitHub Actions CI + weekly opencode canary.
@@ -363,6 +366,41 @@ No-Node fallback: `adapters/no-node-fallback.md`.
 - **1.0.2** — Default repeats 10 → 5; `test` rings the saved count; friendly CLI (bare number = `--times N`, filler words ignored); `--version` reads package.json; `setup` warns about foreign `-WindowStyle` plugins.
 - **1.0.1** — Global click/key stop even when minimized; `-WindowStyle Hidden` removed.
 - **1.0.0** — First public release.
+
+---
+
+## Support this project
+
+`ai-agent-bell` is free and MIT-licensed, built and maintained in my own time. If it saved you a day of work — or your company ships it in production — you can back its maintenance:
+
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/hemant-rao)
+&nbsp;
+[![Star on GitHub](https://img.shields.io/github/stars/hemant-rao/ai-agent-bell?style=for-the-badge&logo=github&color=444)](https://github.com/hemant-rao/ai-agent-bell)
+
+**[Become a sponsor](https://github.com/sponsors/hemant-rao)** — one-time or monthly, any amount.
+
+Sponsorship funds bug fixes, new features and keeping the docs honest. Starring the repo and reporting issues helps just as much.
+
+---
+
+## Sponsor: Odio Book
+
+Maintenance of this package is sponsored by **[Odio Book](https://odiobook.com)**, built by the same developer.
+
+**[Odio Book](https://odiobook.com) is an all-in-one AI video & audio studio that runs in your browser** — describe the edit in plain English and it happens. No install, no watermarks, and your files never leave the tab.
+
+| | |
+| --- | --- |
+| **[AI Video Editor](https://odiobook.com)** | Plain-English editing instead of a timeline |
+| **[AI Subtitles](https://odiobook.com)** | Auto-generate and burn in subtitles |
+| **[AI Scene Detection](https://odiobook.com)** | Find cuts, export clips, chapters or a cut list |
+| **[AI Voice Generator](https://odiobook.com)** | Natural speech in 7 languages, plus text-to-speech |
+| **[Voice Studio](https://odiobook.com)** | Multi-character scripts into finished audio |
+| **Manual toolkit** | Trim, merge, convert, resize, compress, stabilize, add music |
+
+**[Start free at odiobook.com](https://odiobook.com)**
+
+If this package saved you time, the best thank-you is giving Odio Book a spin — it is what keeps this library maintained.
 
 ---
 
