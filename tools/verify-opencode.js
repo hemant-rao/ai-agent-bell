@@ -213,8 +213,10 @@ function isSetupCopy(p, pluginFile) {
   return !!t && path.resolve(String(t)).toLowerCase() === path.resolve(pluginFile).toLowerCase();
 }
 function isPackaged(p) {
+  // 2.0.x reports the entry FILE (.../node_modules/ai-agent-bell/index.mjs);
+  // 2.3.x reports the package FOLDER (.../node_modules/ai-agent-bell). Accept both.
   const t = (p.source && p.source.path) || '';
-  return /node_modules[\\/]ai-agent-bell[\\/]/.test(String(t));
+  return /node_modules[\\/]ai-agent-bell([\\/]|$)/.test(String(t));
 }
 
 async function main() {

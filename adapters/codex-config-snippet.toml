@@ -1,7 +1,9 @@
 # Append to GLOBAL ~/.codex/config.toml only. Never to a project .codex/ folder,
-# so the alarm never ships with your code. Repeat count is NOT set here: the
-# CLI reads ~/.config/ai-agent-bell/config.json at runtime
-# (ai-agent-bell config --times N). Requires: npm i -g ai-agent-bell.
+# so the alarm never ships with your code. Easiest: run "ai-agent-bell setup"
+# instead, which writes this block for you and points it at a local engine copy.
+# Manual wiring needs the command on PATH: npm i -g ai-agent-bell.
+# Repeat count is NOT set here: the CLI reads ~/.config/ai-agent-bell/config.json
+# at runtime (ai-agent-bell config --times N).
 # Do NOT use a top-level `notify` key: a second `notify` would be a
 # duplicate-TOML-key parse error if you already have one.
 
@@ -9,10 +11,10 @@
 [[hooks.Stop]]
 [[hooks.Stop.hooks]]
 type = "command"
-command = "npx -y ai-agent-bell --event complete"
+command = "ai-agent-bell --event complete"
 [[hooks.PermissionRequest]]
 matcher = ".*"
 [[hooks.PermissionRequest.hooks]]
 type = "command"
-command = "npx -y ai-agent-bell --event question"
+command = "ai-agent-bell --event question"
 # <<< ai-agent-bell <<<

@@ -40,6 +40,9 @@ const path = require('path');
 const IS_WIN = process.platform === 'win32';
 const OPENCODE = process.env.OPENCODE_BIN || 'opencode';
 const BAD_MODEL = process.env.RING_CHECK_BAD_MODEL || 'opencode/definitely-not-a-model';
+// Optional: run the real scenarios on a specific model (e.g. when the default
+// provider is a local router that is not running). Empty = opencode default.
+let MODEL = process.env.RING_CHECK_MODEL || '';
 // Keep sampling this long after a run exits: the alarm spawns at turn end
 // and lives roughly 2s (times setting), so 6s of tail is plenty.
 const TAIL_MS = 6000;
@@ -52,6 +55,7 @@ function usage() {
     '  --quick         same as --runs 1',
     '  --no-child      skip the task-tool subagent scenario (needs an obedient model)',
     '  --only KIND     run one kind only: complete | error | question | child',
+    '  --model ID      model for the real scenarios (default: opencode default; env RING_CHECK_MODEL)',
     '',
     'Plays REAL sound. Windows only. Exits non-zero if any scenario fails.',
   ].join('\n');
@@ -76,6 +80,10 @@ let only = '';
       only = String(argv[++i] || '');
     } else if (a.startsWith('--only=')) {
       only = a.slice('--only='.length);
+    } else if (a === '--model') {
+      MODEL = String(argv[++i] || '');
+    } else if (a.startsWith('--model=')) {
+      MODEL = a.slice('--model='.length);
     } else if (a === '--runs') {
       runs = Number(argv[++i]) || 3;
     } else if (a.startsWith('--runs=')) {
@@ -102,6 +110,7 @@ const POLL_PS1 = path.join(os.tmpdir(), 'ai-agent-bell-ringcheck', 'poll.ps1');
 const POLL_PS1_SOURCE = [
   'param([int]$ExcludePid = 0, [int]$MaxSeconds = 600)',
   '$deadline = (Get-Date).AddSeconds($MaxSeconds)',
+  '$ready = $false',
   'while ((Get-Date) -lt $deadline) {',
   '  $procs = @(Get-CimInstance Win32_Process -Filter "Name=\'node.exe\'" -ErrorAction SilentlyContinue |',
   "    Where-Object { $_.CommandLine -and $_.CommandLine -match 'ai-agent-bell' -and $_.CommandLine -notmatch 'ring-check' -and $_.ProcessId -ne $ExcludePid })",
@@ -110,6 +119,7 @@ const POLL_PS1_SOURCE = [
   "    if ($p.CommandLine -match '--event\\s+(\\w+)') { $kind = $Matches[1] }",
   "    '{0}|{1}|{2}' -f (Get-Date -Format o), $p.ProcessId, $kind",
   '  }',
+  "  if (-not $ready) { 'READY'; $ready = $true }",
   '  Start-Sleep -Milliseconds 100',
   '}',
   '',
@@ -153,6 +163,9 @@ function startPoller(maxSeconds) {
   activePoller = child;
   const samples = [];
   let buf = '';
+  let markReady;
+  const ready = new Promise((r) => (markReady = r));
+  child.on('exit', () => markReady(false));
   child.stdout.on('data', (d) => {
     buf += d.toString();
     let ix;
@@ -160,6 +173,10 @@ function startPoller(maxSeconds) {
       const line = buf.slice(0, ix).trim();
       buf = buf.slice(ix + 1);
       if (!line) continue;
+      if (line === 'READY') {
+        markReady(true);
+        continue;
+      }
       const parts = line.split('|');
       if (parts.length === 3 && /^\d+$/.test(parts[1])) samples.push({ ts: parts[0], pid: Number(parts[1]), kind: parts[2] });
     }
@@ -167,6 +184,12 @@ function startPoller(maxSeconds) {
   child.on('error', () => { /* poller died: samples stay partial, analysis reports it */ });
   return {
     samples,
+    // PowerShell can take 10-30 s to start on a busy machine. Sampling only
+    // counts once the poller has finished its first full pass, otherwise a
+    // fast turn ends (and rings) before anyone is watching.
+    waitReady(maxMs = 90000) {
+      return Promise.race([ready, sleep(maxMs).then(() => false)]);
+    },
     async stop() {
       killTree(child.pid);
       await sleep(250);
@@ -178,7 +201,8 @@ function startPoller(maxSeconds) {
 
 // One sampling window (used to wait until the process table is quiet).
 async function sampleWindow(seconds) {
-  const p = startPoller(seconds + 2);
+  const p = startPoller(seconds + 120);
+  await p.waitReady();
   await sleep(seconds * 1000);
   return p.stop();
 }
@@ -270,14 +294,17 @@ const PROMPT_COMPLETE = 'Reply with exactly: ok. Do not use any tools.';
 const PROMPT_QUESTION = 'Call the question tool once to ask the user whether it is OK to continue, then wait for the answer. Do not use any other tools.';
 const PROMPT_CHILD = 'Use the task tool to launch one subagent that lists three files in the current directory and reports back. Wait for the subagent to finish, then reply exactly: parent-done. Do not use any other tools.';
 
+function withModel() {
+  return MODEL ? ['--model', MODEL] : [];
+}
 const scenarios = [];
 for (let i = 1; i <= runs; i++) {
-  scenarios.push({ name: 'complete #' + i + '/' + runs, kind: 'complete', allowExtra: [], args: ['run', PROMPT_COMPLETE], timeoutMs: 180000 });
+  scenarios.push({ name: 'complete #' + i + '/' + runs, kind: 'complete', allowExtra: [], args: ['run', ...withModel(), PROMPT_COMPLETE], timeoutMs: 180000 });
 }
 scenarios.push({ name: 'error (forced provider failure)', kind: 'error', allowExtra: [], args: ['run', '--model', BAD_MODEL, 'hi'], timeoutMs: 150000 });
-scenarios.push({ name: 'question (headless form, auto-cancels)', kind: 'question', allowExtra: ['complete'], args: ['run', PROMPT_QUESTION], timeoutMs: 180000 });
+scenarios.push({ name: 'question (headless form, auto-cancels)', kind: 'question', allowExtra: ['complete'], args: ['run', ...withModel(), PROMPT_QUESTION], timeoutMs: 180000 });
 if (withChild) {
-  scenarios.push({ name: 'child (subagent must stay silent)', kind: 'complete', allowExtra: [], args: ['run', PROMPT_CHILD], timeoutMs: 240000 });
+  scenarios.push({ name: 'child (subagent must stay silent)', kind: 'complete', allowExtra: [], args: ['run', ...withModel(), PROMPT_CHILD], timeoutMs: 240000 });
 }
 
 // --only <complete|error|question|child> runs a subset (all matching names).
@@ -298,7 +325,10 @@ if (selected.length === 0) {
     const sc = selected[i];
     console.log('[' + (i + 1) + '/' + selected.length + '] ' + sc.name + ' — expecting exactly one "' + sc.kind + '" alarm process');
     await waitQuiet(10000);
-    const poller = startPoller(Math.ceil((sc.timeoutMs + TAIL_MS) / 1000) + 60);
+    const poller = startPoller(Math.ceil((sc.timeoutMs + TAIL_MS) / 1000) + 180);
+    if (!(await poller.waitReady())) {
+      console.log('      note: process watcher did not become ready in time; results may miss alarms');
+    }
     console.log('      running: ' + [OPENCODE, ...sc.args].join(' ').slice(0, 140));
     const r = await runOpencode(sc.args, sc.timeoutMs);
     await sleep(TAIL_MS);

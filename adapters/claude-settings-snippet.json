@@ -1,13 +1,13 @@
 {
-  "_comment": "Paste into GLOBAL ~/.claude/settings.json only. Never into a project .claude/ folder, so the alarm never ships with your code. Repeat count is NOT set here: the CLI reads ~/.config/ai-agent-bell/config.json at runtime (ai-agent-bell config --times N). Requires: npm i -g ai-agent-bell (once per machine). NOTE: Stop fires per response/turn, not per whole task. StopFailure covers API-error turns.",
+  "_comment": "Paste into GLOBAL ~/.claude/settings.json only, merged into its \"hooks\" object (hooks only run from inside \"hooks\"). Never into a project .claude/ folder, so the alarm never ships with your code. Easiest: run \"ai-agent-bell setup\" instead, which writes these for you and points them at a local engine copy. Manual wiring needs the command on PATH: npm i -g ai-agent-bell. Repeat count is NOT set here: the CLI reads ~/.config/ai-agent-bell/config.json at runtime (ai-agent-bell config --times N). NOTE: Stop fires per response/turn, not per whole task. StopFailure covers API-error turns.",
   "hooks": {
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "npx -y ai-agent-bell --event complete",
-            "timeout": 30
+            "command": "ai-agent-bell --event complete",
+            "timeout": 99
           }
         ]
       }
@@ -17,8 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx -y ai-agent-bell --event error",
-            "timeout": 30
+            "command": "ai-agent-bell --event error",
+            "timeout": 99
           }
         ]
       }
@@ -29,8 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "npx -y ai-agent-bell --event question",
-            "timeout": 30
+            "command": "ai-agent-bell --event question",
+            "timeout": 99
           }
         ]
       }

@@ -252,6 +252,69 @@ async function main() {
   plainStdin.emit('data', Buffer.from('x'));
   check('non-TTY stdin ignored', st2.stop === false);
 
+  // playSound wiring with stubbed children (silent, no real process):
+  // keyStop off must not start the global watcher, a missing PowerShell
+  // falls back to pwsh, and POSIX degrades to the terminal bell.
+  {
+    const realSpawn = cp.spawn;
+    const calls = [];
+    const fake = (behave) => (cmd, args) => {
+      calls.push([cmd, args || []]);
+      const child = new EventEmitter();
+      child.kill = () => setImmediate(() => child.emit('close', null));
+      setTimeout(() => behave(cmd, args || [], child), 5);
+      return child;
+    };
+    const isWatcher = (args) => args.join(' ').includes('GetAsyncKeyState');
+    const complete = detectors.byId('complete');
+    try {
+      if (process.platform === 'win32') {
+        cp.spawn = fake((cmd, args, child) => {
+          if (!isWatcher(args)) child.emit('close', 0);
+        });
+        await soundMod.playSound(complete, 2, { keyStop: false, stdinStop: false });
+        check('keyStop off: no global watcher process', calls.length === 1 && !isWatcher(calls[0][1]));
+        calls.length = 0;
+        const on = await soundMod.playSound(complete, 2, { keyStop: true, stdinStop: false });
+        check(
+          'keyStop on: watcher runs next to the beeps',
+          calls.length === 2 && calls.some((c) => isWatcher(c[1])) && on.played === 2
+        );
+        calls.length = 0;
+        cp.spawn = fake((cmd, args, child) => {
+          if (cmd === 'powershell') child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }));
+          else if (!isWatcher(args)) child.emit('close', 0);
+        });
+        const pw = await soundMod.playSound(complete, 2, { keyStop: true, stdinStop: false });
+        check('missing powershell falls back to pwsh', calls.some((c) => c[0] === 'pwsh') && pw.played === 2);
+      } else {
+        cp.spawn = fake((cmd, args, child) => child.emit('error', Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' })));
+        const px = await soundMod.playSound(complete, 1, { keyStop: false, stdinStop: false });
+        check('no audio player at all still completes (terminal bell)', px.played === 1);
+      }
+    } finally {
+      cp.spawn = realSpawn;
+    }
+  }
+
+  // Hook commands: local node + quoted engine path; shell-hostile paths fall
+  // back to a version-PINNED npx (never an unpinned "latest").
+  const engineMod = require('../lib/engine');
+  check(
+    'hook command quotes paths with spaces and uses forward slashes',
+    engineMod.hookCommand('complete', ['C:', 'Program Files', 'x y', 'bin', 'ai-agent-bell.js'].join('\\')) ===
+      'node "C:/Program Files/x y/bin/ai-agent-bell.js" --event complete'
+  );
+  const hostile = engineMod.hookCommand('error', '/home/a$b/bin/ai-agent-bell.js');
+  check(
+    'shell-hostile path falls back to pinned npx',
+    hostile === `npx -y ai-agent-bell@${require('../package.json').version} --event error`
+  );
+  check(
+    'cliFromCommand round-trips',
+    engineMod.cliFromCommand('node "C:/a b/bin/ai-agent-bell.js" --event complete') === 'C:/a b/bin/ai-agent-bell.js'
+  );
+
   // Packaging: every runtime require must ship on npm, and the tarball npm
   // would actually publish must match. `files[]` can rot silently (the
   // index.js -> index.mjs rename once left main pointing at nothing), so the
@@ -283,13 +346,13 @@ async function main() {
           encoding: 'utf8',
           shell: true,
           windowsHide: true,
-          timeout: 60000,
+          timeout: 180000,
         })
       : spawnSync('npm', ['pack', '--dry-run', '--json'], {
           cwd: ROOT,
           encoding: 'utf8',
           windowsHide: true,
-          timeout: 60000,
+          timeout: 180000,
         });
   let packFiles = [];
   try {
@@ -305,6 +368,8 @@ async function main() {
     'bin/ai-agent-bell.js',
     'lib/alarm.js',
     'lib/config.js',
+    'lib/engine.js',
+    'lib/integrations.js',
     'detectors/index.js',
     'detectors/completion.js',
     'detectors/input-required.js',
@@ -367,7 +432,7 @@ async function main() {
     fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
     fs.writeFileSync(
       path.join(fakeHome, '.claude', 'settings.json'),
-      '{"keep": true, "Stop": [{"hooks": [{"type": "command", "command": "lint"}]}]}'
+      '{"keep": true, "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint"}]}]}}'
     );
     fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
     fs.writeFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'model = "x"\n');
@@ -428,19 +493,55 @@ async function main() {
     check('bare-number config persists 9', afterBare.times === 9);
     const claude = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
     check('claude custom key preserved', claude.keep === true);
-    check('claude old hook preserved', JSON.stringify(claude.Stop).includes('lint'));
-    check('claude alarm hook added', JSON.stringify(claude.Stop).includes('ai-agent-bell'));
+    check('claude old hook preserved', JSON.stringify(claude.hooks.Stop).includes('lint'));
+    check('claude alarm hook added INSIDE "hooks"', JSON.stringify(claude.hooks.Stop).includes('ai-agent-bell'));
+    check(
+      'claude: nothing written at the top level (Claude Code only reads "hooks")',
+      claude.Stop === undefined && claude.StopFailure === undefined && claude.Notification === undefined
+    );
+    check(
+      'claude: all three events wired under hooks',
+      ['Stop', 'StopFailure', 'Notification'].every((k) => JSON.stringify(claude.hooks[k] || []).includes('ai-agent-bell'))
+    );
     check('hook has no hardcoded count', !JSON.stringify(claude).includes('--times'));
+    const engineCli = path.join(fakeHome, '.config', 'ai-agent-bell', 'engine', 'bin', 'ai-agent-bell.js');
+    check('setup installs the stable engine copy', fs.existsSync(engineCli));
+    const ourClaudeHooks = (k) =>
+      (claude.hooks[k] || []).flatMap((g) => g.hooks || []).filter((h) => String(h.command).includes('ai-agent-bell'));
+    const stopCmd = (ourClaudeHooks('Stop')[0] || {}).command || '';
+    check(
+      'claude hook runs the local engine with node (no npx, no network)',
+      stopCmd === `node "${engineCli.replace(/\\/g, '/')}" --event complete` && !JSON.stringify(claude).includes('npx')
+    );
+    check(
+      'claude hook timeout covers the longest alarm at the max count',
+      ourClaudeHooks('Stop')[0].timeout === require('../lib/integrations').HOOK_TIMEOUT_S &&
+        require('../lib/integrations').HOOK_TIMEOUT_S >= 45
+    );
+    // The exact hook string must run in this OS's shell (cmd on Windows, sh
+    // elsewhere): swap the ringing flag for --version so it stays silent.
+    const viaShell = spawnSync(stopCmd.replace('--event complete', '--version'), {
+      shell: true,
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome },
+    });
+    check(
+      'hook command string runs through the system shell',
+      viaShell.status === 0 && viaShell.stdout.trim() === pkg.version
+    );
     const codex = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
     check('codex old content preserved', codex.includes('model = "x"'));
     check('codex alarm block added', codex.includes('ai-agent-bell'));
     check('codex uses hooks.Stop (no notify key)', codex.includes('[[hooks.Stop]]') && !codex.includes('notify ='));
     check('codex keeps PermissionRequest', codex.includes('[[hooks.PermissionRequest]]'));
+    check('codex hooks run the local engine (no npx)', !codex.includes('npx') && codex.includes('engine/bin/ai-agent-bell.js'));
     const pluginCopy = fs.readFileSync(
       path.join(fakeHome, '.config', 'opencode', 'plugins', 'ai-agent-bell.js'),
       'utf8'
     );
     check('opencode copy has baked CLI path', pluginCopy.includes('ai-agent-bell.js'));
+    check('opencode copy points at the stable engine', pluginCopy.includes(JSON.stringify(engineCli)));
     check('opencode copy has baked node binary', pluginCopy.includes('NODE_BIN') && !pluginCopy.includes('__NODE_BIN_PATH__'));
     check('no leftover placeholder', !pluginCopy.includes('__CLI_ABS_PATH__') && !pluginCopy.includes('__NODE_BIN_PATH__'));
     check(
@@ -455,15 +556,39 @@ async function main() {
     run(['setup', '--times', '7'], { USERPROFILE: fakeHome });
     const claude2 = fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8');
     const codex2 = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
-    check('claude idempotent', (claude2.match(/ai-agent-bell/g) || []).length === 3);
-    check('codex idempotent', (codex2.match(/ai-agent-bell/g) || []).length === 4);
+    const countOurs = (obj) =>
+      ['Stop', 'StopFailure', 'Notification'].reduce(
+        (n, k) =>
+          n +
+          ((obj.hooks || {})[k] || []).flatMap((g) => g.hooks || []).filter((h) => String(h.command).includes('ai-agent-bell'))
+            .length,
+        0
+      );
+    check('claude idempotent', countOurs(JSON.parse(claude2)) === 3 && claude2 === JSON.stringify(claude, null, 2) + '\n');
+    check(
+      'codex idempotent',
+      (codex2.match(/^command = .*ai-agent-bell/gm) || []).length === 2 &&
+        (codex2.match(/# >>> ai-agent-bell/g) || []).length === 1 &&
+        codex2 === codex
+    );
     const claudeObj = JSON.parse(claude2);
-    const notifGroup = (claudeObj.Notification || []).find((g) => JSON.stringify(g).includes('ai-agent-bell'));
+    const notifGroup = (claudeObj.hooks.Notification || []).find((g) => JSON.stringify(g).includes('ai-agent-bell'));
     check(
       'Notification restricted to input types',
       !!notifGroup && (notifGroup.matcher || '').includes('permission_prompt')
     );
-    check('StopFailure wired to error', JSON.stringify(claudeObj.StopFailure || []).includes('--event error'));
+    check('StopFailure wired to error', JSON.stringify(claudeObj.hooks.StopFailure || []).includes('--event error'));
+
+    // doctor on a healthy fake home: every wired tool reports OK, exit 0.
+    const doc = run(['doctor'], { USERPROFILE: fakeHome });
+    check(
+      'doctor passes after setup',
+      doc.status === 0 &&
+        doc.stdout.includes('OK   Claude Code: hooks active') &&
+        doc.stdout.includes('OK   Codex: hooks active') &&
+        doc.stdout.includes('OK   OpenCode: plugin installed') &&
+        !doc.stdout.includes('FAIL')
+    );
 
     // Migration: a pre-release codex block (old brand + top-level notify).
     const OLD_BLOCK = [
@@ -489,6 +614,36 @@ async function main() {
     check('migration fully rebranded', !migrated.includes('ai-task-alarm') && !migrated.includes('ai-alarm'));
     const mig2 = run(['setup', '--tools', 'codex'], { USERPROFILE: fakeHome });
     check('post-migration run is already-present', mig2.stdout.includes('already set up'));
+    const NPX_BLOCK = [
+      'model = "x"',
+      '',
+      '# >>> ai-agent-bell (global, safe to delete) >>>',
+      '[[hooks.Stop]]',
+      '[[hooks.Stop.hooks]]',
+      'type = "command"',
+      'command = "npx -y ai-agent-bell --event complete"',
+      '[[hooks.PermissionRequest]]',
+      'matcher = ".*"',
+      '[[hooks.PermissionRequest.hooks]]',
+      'type = "command"',
+      'command = "npx -y ai-agent-bell --event question"',
+      '# <<< ai-agent-bell <<<',
+      '[profiles.after]',
+      'model = "y"',
+      '',
+    ].join('\r\n');
+    fs.writeFileSync(path.join(fakeHome, '.codex', 'config.toml'), NPX_BLOCK);
+    const npxMig = run(['setup', '--tools', 'codex'], { USERPROFILE: fakeHome });
+    const npxMigrated = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
+    check(
+      'codex 1.0.x npx block refreshed in place (CRLF kept, later tables kept)',
+      npxMig.status === 0 &&
+        !npxMigrated.includes('npx') &&
+        npxMigrated.includes('engine/bin/ai-agent-bell.js') &&
+        npxMigrated.includes('\r\n') &&
+        !/[^\r]\n/.test(npxMigrated) &&
+        npxMigrated.indexOf('# <<< ai-agent-bell <<<') < npxMigrated.indexOf('[profiles.after]')
+    );
 
     // Opencode: pre-release plugin copy is removed so nothing rings twice.
     const legacyPlugin = path.join(fakeHome, '.config', 'opencode', 'plugins', 'ai-task-alarm.js');
@@ -516,13 +671,22 @@ async function main() {
     check('foreign file left untouched (warn-only)', fs.existsSync(roguePlugin));
     fs.unlinkSync(roguePlugin); // keep the fake home clean for later checks
 
-    // Corrupt JSON -> backup, not data loss.
+    // Corrupt JSON -> left exactly as it is (never overwritten), clear message, exit 1.
     fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), '{broken');
     const r3 = run(['setup', '--tools', 'claude'], { USERPROFILE: fakeHome });
-    const baks = fs.readdirSync(path.join(fakeHome, '.claude')).filter((f) => f.startsWith('settings.json.bak-'));
-    check('corrupt json exits 0 with backup', r3.status === 0 && baks.length === 1);
-    JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
-    check('recreated settings valid JSON', true);
+    check(
+      'corrupt json is never overwritten',
+      fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8') === '{broken'
+    );
+    check(
+      'corrupt json reports a warning and exits 1',
+      r3.status === 1 && r3.stdout.includes('not valid JSON') && r3.stdout.includes('WARNINGS')
+    );
+    // BOM-prefixed JSON (some Windows editors) is still read correctly.
+    fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), '\ufeff{"keep": 1}');
+    const rBom = run(['setup', '--tools', 'claude'], { USERPROFILE: fakeHome });
+    const bomObj = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
+    check('BOM json is read and merged', rBom.status === 0 && bomObj.keep === 1 && countOurs(bomObj) === 3);
 
     // Rebrand: pre-release hook entries rewrite in place, no duplicates.
     const OLD_CLAUDE = {
@@ -535,17 +699,100 @@ async function main() {
     const rb = run(['setup', '--tools', 'claude'], { USERPROFILE: fakeHome });
     const rebranded = fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8');
     const rebrandedObj = JSON.parse(rebranded);
-    check('rebrand exits 0 and reports', rb.status === 0 && rb.stdout.includes('old alarm'));
+    check('misplaced top-level entries migrate and report', rb.status === 0 && rb.stdout.includes('moved 2 alarm entries'));
     check('rebrand drops old brand', !rebranded.includes('ai-task-alarm') && !rebranded.includes('ai-alarm'));
-    check('rebrand keeps one Stop group', rebrandedObj.Stop.length === 1);
+    check('misplaced top-level keys removed', rebrandedObj.Stop === undefined && rebrandedObj.Notification === undefined);
+    check('rebrand keeps one Stop group', rebrandedObj.hooks.Stop.length === 1);
     check(
       'rebrand backfills Notification matcher',
-      (rebrandedObj.Notification[0].matcher || '').includes('permission_prompt')
+      (rebrandedObj.hooks.Notification[0].matcher || '').includes('permission_prompt')
     );
     const rb2 = run(['setup', '--tools', 'claude'], { USERPROFILE: fakeHome });
     check('post-rebrand run exits 0', rb2.status === 0);
     const rebranded2 = fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8');
     check('rebrand idempotent (no dup groups)', rebranded2 === rebranded);
+
+    // The exact broken shape 1.0.x wrote on real machines (hooks: {} plus
+    // top-level groups) next to a user's own top-level data and hooks.
+    const V108 = {
+      model: 'opus',
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'guard.sh' }] }] },
+      Stop: [{ hooks: [{ type: 'command', command: 'npx -y ai-agent-bell --event complete', timeout: 30 }] }],
+      StopFailure: [{ hooks: [{ type: 'command', command: 'npx -y ai-agent-bell --event error', timeout: 30 }] }],
+      Notification: [
+        {
+          hooks: [{ type: 'command', command: 'npx -y ai-agent-bell --event question', timeout: 30 }],
+          matcher: 'permission_prompt',
+        },
+      ],
+    };
+    fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify(V108));
+    const v108Doc = run(['doctor', '--tools', 'claude'], { USERPROFILE: fakeHome });
+    check('doctor flags the 1.0.x misplaced hooks (exit 1)', v108Doc.status === 1 && v108Doc.stdout.includes('outside "hooks"'));
+    run(['setup', '--tools', 'claude'], { USERPROFILE: fakeHome });
+    const v108Fixed = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
+    check(
+      '1.0.x shape repaired: hooks inside, user hooks and keys kept',
+      countOurs(v108Fixed) === 3 &&
+        v108Fixed.model === 'opus' &&
+        v108Fixed.Stop === undefined &&
+        JSON.stringify(v108Fixed.hooks.PreToolUse).includes('guard.sh')
+    );
+
+    // A user's own matcher / extra hook in our group is respected; duplicates collapse.
+    const MIXED = {
+      hooks: {
+        Notification: [
+          {
+            matcher: 'permission_prompt',
+            hooks: [
+              { type: 'command', command: 'npx -y ai-agent-bell --event question', timeout: 30 },
+              { type: 'command', command: 'say hi' },
+            ],
+          },
+          { hooks: [{ type: 'command', command: 'ai-agent-bell --event question' }] },
+        ],
+      },
+    };
+    fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify(MIXED));
+    run(['setup', '--tools', 'claude'], { USERPROFILE: fakeHome });
+    const mixed = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
+    check(
+      'user matcher + foreign hook kept, duplicate dropped',
+      mixed.hooks.Notification.length === 1 &&
+        mixed.hooks.Notification[0].matcher === 'permission_prompt' &&
+        mixed.hooks.Notification[0].hooks.length === 2 &&
+        mixed.hooks.Notification[0].hooks.some((h) => h.command === 'say hi')
+    );
+
+    // uninstall: removes only what setup added, keeps everything of the user's.
+    fs.writeFileSync(
+      path.join(fakeHome, '.codex', 'config.toml'),
+      'model = "x"\nnotify = ["my-own-notifier"]\n'
+    );
+    fs.writeFileSync(path.join(fakeHome, '.claude', 'settings.json'), JSON.stringify(V108));
+    run(['setup'], { USERPROFILE: fakeHome });
+    const un = run(['uninstall'], { USERPROFILE: fakeHome });
+    const unClaude = JSON.parse(fs.readFileSync(path.join(fakeHome, '.claude', 'settings.json'), 'utf8'));
+    const unCodex = fs.readFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'utf8');
+    check('uninstall exits 0', un.status === 0);
+    check(
+      'uninstall removes our Claude hooks, keeps the user\'s',
+      countOurs(unClaude) === 0 &&
+        !JSON.stringify(unClaude).includes('ai-agent-bell') &&
+        unClaude.model === 'opus' &&
+        JSON.stringify(unClaude.hooks.PreToolUse).includes('guard.sh')
+    );
+    check('uninstall restores codex exactly', unCodex === 'model = "x"\nnotify = ["my-own-notifier"]\n');
+    check(
+      'uninstall removes the plugin copy and the engine',
+      !fs.existsSync(path.join(fakeHome, '.config', 'opencode', 'plugins', 'ai-agent-bell.js')) &&
+        !fs.existsSync(path.join(fakeHome, '.config', 'ai-agent-bell'))
+    );
+    const un2 = run(['uninstall'], { USERPROFILE: fakeHome });
+    check('uninstall twice is harmless', un2.status === 0 && un2.stdout.includes('nothing to remove'));
+    // Re-setup for the adapter section below.
+    run(['setup'], { USERPROFILE: fakeHome });
 
     // --- D. adapter dispatcher (stubbed children, silent) ---
     // The adapter is ESM (opencode loads it as a module), so it is imported
@@ -572,7 +819,11 @@ async function main() {
         unref() {
           spawns[spawns.length - 1].unrefCalled = true;
         },
-        on() {}, // alarm() attaches an 'error' fallback handler
+        on(ev) {
+          // alarm()/fallback must attach an 'error' handler: an unhandled
+          // spawn error would crash the host process.
+          if (ev === 'error') spawns[spawns.length - 1].errorHandled = true;
+        },
       };
     };
     // Fake 2.x plugin context: one scripted event stream, then silence until
@@ -657,14 +908,22 @@ async function main() {
           { type: 'tool.execute.before', properties: { sessionID: 'ses_p6', tool: 'read' } }, // other tool -> silent
           { type: 'session.error', data: { sessionID: 'ses_e1' } }, // error #11
           { type: 'session.error', data: { sessionID: 'ses_child' } }, // child error -> silent
+          // 2.4.x background job: parent success while the subagent runs is a
+          // pause, not a finished turn -> silent; final parent success rings.
+          { type: 'session.created', data: { sessionID: 'ses_child2', parentID: 'ses_parent2' } },
+          { type: 'session.execution.started', data: { sessionID: 'ses_child2' } },
+          { type: 'session.execution.succeeded', data: { sessionID: 'ses_parent2' } }, // mid-task -> silent
+          { type: 'session.execution.succeeded', data: { sessionID: 'ses_child2' } }, // child done -> silent
+          { type: 'session.execution.started', data: { sessionID: 'ses_parent2' } }, // parent resumed
+          { type: 'session.execution.succeeded', data: { sessionID: 'ses_parent2' } }, // final -> complete #12
           { type: 'whatever', data: {} },
         ])
       );
-      check('baked copy spawns 11x (mid-task noise ignored)', await waitFor(() => spawns.length === 11));
+      check('baked copy spawns 12x (mid-task noise ignored)', await waitFor(() => spawns.length === 12));
       check('setup returns an abort-style cleanup', typeof stop === 'function');
       check(
         'spawn targets node + CLI with event kind',
-        spawns.length === 11 &&
+        spawns.length === 12 &&
           spawns[0][0] === process.execPath &&
           spawns[0][1][0].endsWith('ai-agent-bell.js') &&
           spawns[0][1].includes('--event') &&
@@ -678,12 +937,13 @@ async function main() {
           spawns[7][1].includes('question') &&
           spawns[8][1].includes('question') &&
           spawns[9][1].includes('question') &&
-          spawns[10][1].includes('error')
+          spawns[10][1].includes('error') &&
+          spawns[11][1].includes('complete') // final parent success after child job
       );
-      // Cross-instance claims: one lock per ring (11) + the pre-seeded fresh
-      // one that blocked a ring (12); the stale one was taken over in place.
+      // Cross-instance claims: one lock per ring (12) + the pre-seeded fresh
+      // one that blocked a ring (13); the stale one was taken over in place.
       const lockFiles = fs.readdirSync(lockDir).filter((f) => f.endsWith('.lock'));
-      check('cross-instance ring claims written (11 rings + 1 blocked)', lockFiles.length === 12);
+      check('cross-instance ring claims written (12 rings + 1 blocked)', lockFiles.length === 13);
       check(
         'fresh claim blocked a ring (file untouched)',
         fs.readFileSync(path.join(lockDir, 'complete-ses_fresh.lock'), 'utf8') === freshClaim
@@ -693,19 +953,27 @@ async function main() {
         spawns.every((s) => s[2] && s[2].detached && s[2].windowsHide && !String(s[0]).includes('opencode'))
       );
       check('spawn path unref called', spawns.every((s) => s.unrefCalled));
+      check('every alarm spawn has an error handler', spawns.every((s) => s.errorHandled));
       if (typeof stop === 'function') stop();
 
       // D2: unbaked copy (hand-copied file) falls back to inline beeps, silent here.
       spawns.length = 0;
       const plain = await import(toMjs(path.join(ROOT, 'adapters', 'opencode-plugin.js'), 'plain.mjs'));
       plain.default.setup(makeCtx([{ type: 'session.idle', data: {} }]));
+      const fallbackBin = process.platform === 'win32' ? 'powershell' : '/bin/sh';
       check(
-        'fallback used when CLI missing (powershell spawn, no CLI)',
+        `fallback used when CLI missing (${fallbackBin} spawn, no CLI)`,
         (await waitFor(() => spawns.length === 1)) &&
-          spawns[0][0] === 'powershell' &&
+          spawns[0][0] === fallbackBin &&
           !spawns[0][1].join(' ').includes('ai-agent-bell.js')
       );
-      check('fallback beeps complete freq', spawns[0][1].join(' ').includes('1000'));
+      check(
+        'fallback plays the complete sound for this OS',
+        process.platform === 'win32'
+          ? spawns[0][1].join(' ').includes('1000')
+          : spawns[0][1].join(' ').includes(process.platform === 'darwin' ? 'Glass' : 'complete')
+      );
+      check('fallback child gets an error handler (cannot crash the host)', spawns[0].errorHandled === true);
 
       // D3: npm-mode entry resolves via detectors registry (stubbed playAlarm, no sound).
       // index.mjs is ESM with relative imports, so it is copied to a .mjs file
@@ -733,6 +1001,14 @@ async function main() {
             { type: 'session.execution.succeeded', data: { sessionID: 'm3' } }, // fan-out duplicate -> cooldown silent
             { type: 'session.execution.failed', data: { sessionID: 'm4' } }, // 2.x failure -> error
             { type: 'session.execution.succeeded', data: { sessionID: 'c1' } }, // child 2.x completion -> silent
+            // 2.4.x background job: mid-task parent success stays silent,
+            // final parent success after the subagent ends rings once.
+            { type: 'session.created', data: { sessionID: 'c2', parentID: 'm5' } },
+            { type: 'session.execution.started', data: { sessionID: 'c2' } },
+            { type: 'session.execution.succeeded', data: { sessionID: 'm5' } }, // waiting -> silent
+            { type: 'session.execution.succeeded', data: { sessionID: 'c2' } }, // child done -> silent
+            { type: 'session.execution.started', data: { sessionID: 'm5' } }, // parent resumed
+            { type: 'session.execution.succeeded', data: { sessionID: 'm5' } }, // final -> complete
             { type: 'permission.asked', data: { sessionID: 'q1' } }, // question
             { type: 'form.created', data: { form: { id: 'f1', sessionID: 'q2' } } }, // 2.x question form -> question
             { type: 'tool.execute.before', properties: { sessionID: 'q3', tool: 'question' } }, // legacy question
@@ -740,11 +1016,11 @@ async function main() {
             { type: 'nope', data: {} },
           ])
         );
-        const drained = await waitFor(() => execs.filter((a) => a[0] === 'playAlarm-stub').length === 7);
+        const drained = await waitFor(() => execs.filter((a) => a[0] === 'playAlarm-stub').length === 8);
         const stubCalls = execs.filter((a) => a[0] === 'playAlarm-stub').map((a) => a[1]);
         check(
-          'npm plugin maps idle/status/execution+questions, ignores child/busy/unknown',
-          drained && JSON.stringify(stubCalls) === '["complete","complete","complete","error","question","question","question"]'
+          'npm plugin maps idle/status/execution+questions, ignores child/busy/background-wait',
+          drained && JSON.stringify(stubCalls) === '["complete","complete","complete","error","complete","question","question","question"]'
         );
       } finally {
         alarmLib.playAlarm = realPlay;

@@ -62,6 +62,12 @@ const COOLDOWN_MS = { complete: 15000, question: 3000, error: 3000, warning: 0 }
 // running — ringing for them is exactly the "mid-task alarm" bug. Child ids
 // are learned from session.created/session.updated, which DO carry parentID.
 const CHILD_SESSIONS = new Set();
+// 2.4.x background jobs: a parent turn that launches a subagent emits
+// execution.succeeded while it pauses to wait, then starts a new execution
+// when the job finishes (seen live: parent succeeded at T+4s, child ran 90s,
+// parent succeeded again at T+98s). The first one is mid-task, not "done".
+// Track child executions so a parent success is silent while one is running.
+const CHILD_RUNNING = new Set();
 
 function propsOf(event) {
   // 2.x: payload on event.data. 1.x: payload on event.properties.
@@ -92,6 +98,28 @@ function noteChildSession(props) {
   if (sid && pid) CHILD_SESSIONS.add(sid);
 }
 
+// Claims older than this are history: swept once per process so the lock
+// folder never grows without bound (one tiny file per session otherwise).
+const SWEEP_AFTER_MS = 6 * 3600 * 1000;
+let swept = false;
+function sweepLocks(dir) {
+  if (swept) return;
+  swept = true;
+  try {
+    const cutoff = Date.now() - SWEEP_AFTER_MS;
+    for (const f of fs.readdirSync(dir)) {
+      const p = path.join(dir, f);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      } catch (_) {
+        /* another instance got there first */
+      }
+    }
+  } catch (_) {
+    /* best effort */
+  }
+}
+
 function cooledDown(kind, sid) {
   const ms = COOLDOWN_MS[kind] || 0;
   if (ms <= 0) return false;
@@ -113,6 +141,7 @@ function cooledDown(kind, sid) {
   };
   try {
     fs.mkdirSync(dir, { recursive: true });
+    sweepLocks(dir);
     if (claim()) return false;
     let age = null;
     try {
@@ -140,6 +169,21 @@ function cooledDown(kind, sid) {
 }
 
 const FALLBACK_FREQ = { complete: 1000, question: 1400, error: 450, warning: 800 };
+// Native sound names for the POSIX fallback (macOS system sounds,
+// freedesktop theme on Linux) — same choices as detectors/.
+const FALLBACK_SOUND = {
+  mac: { complete: 'Glass', question: 'Ping', error: 'Basso', warning: 'Funk' },
+  linux: { complete: 'complete', question: 'dialog-question', error: 'dialog-error', warning: 'dialog-warning' },
+};
+
+function spawnQuiet(cmd, args) {
+  const child = cp.spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: true });
+  // Spawn failures arrive as an async 'error' event; an unhandled one would
+  // crash the host process, so it is always swallowed here.
+  if (child && typeof child.on === 'function') child.on('error', () => {});
+  if (child && typeof child.unref === 'function') child.unref();
+  return child;
+}
 
 function readTimes() {
   try {
@@ -156,7 +200,7 @@ function nodeBin() {
   // The baked path is setup's own node (guaranteed to run the CLI).
   // Anything else (hand-copied file, deleted runtime) falls back to PATH.
   try {
-    if (typeof NODE_BIN === 'string' && /node(\.exe)?$/i.test(NODE_BIN) && fs.existsSync(NODE_BIN)) {
+    if (typeof NODE_BIN === 'string' && /node(js)?(\.exe)?$/i.test(NODE_BIN) && fs.existsSync(NODE_BIN)) {
       return NODE_BIN;
     }
   } catch (_) {
@@ -167,9 +211,19 @@ function nodeBin() {
 
 function fallbackBeep(kind) {
   // Fire-and-forget inline beeps: the event handler must never block for
-  // the whole alarm. Never hides or minimizes any window.
+  // the whole alarm. Never hides or minimizes any window. `n` is a validated
+  // integer (readTimes), so nothing user-controlled reaches a script.
   try {
     const n = readTimes();
+    if (process.platform !== 'win32') {
+      const mac = process.platform === 'darwin';
+      const s = (mac ? FALLBACK_SOUND.mac : FALLBACK_SOUND.linux)[kind] || (mac ? 'Glass' : 'complete');
+      const play = mac
+        ? `afplay /System/Library/Sounds/${s}.aiff`
+        : `paplay /usr/share/sounds/freedesktop/stereo/${s}.oga || pw-play /usr/share/sounds/freedesktop/stereo/${s}.oga || canberra-gtk-play -i ${s}`;
+      spawnQuiet('/bin/sh', ['-c', `i=0; while [ $i -lt ${n} ]; do (${play}) >/dev/null 2>&1 || break; sleep 0.2; i=$((i+1)); done`]);
+      return;
+    }
     const f = FALLBACK_FREQ[kind] || 1000;
     const script =
       kind === 'question'
@@ -177,12 +231,7 @@ function fallbackBeep(kind) {
         : kind === 'error'
           ? `for ($i=0; $i -lt ${n}; $i++) { [console]::beep(${f},220); Start-Sleep -Milliseconds 150; [console]::beep(${f},220); Start-Sleep -Milliseconds 350 }`
           : `for ($i=0; $i -lt ${n}; $i++) { [console]::beep(${f},700); Start-Sleep -Milliseconds 200 }`;
-    const child = cp.spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    if (child && typeof child.unref === 'function') child.unref();
+    spawnQuiet('powershell', ['-NoProfile', '-NonInteractive', '-Command', script]);
   } catch (_) {
     try {
       process.stdout.write('\x07'.repeat(3));
@@ -232,9 +281,14 @@ function handleEvent(event) {
     const type = event && event.type;
     if (!type) return;
     const props = propsOf(event);
+    const sid = sessionIdOf(props);
     // Learn subagent ids first — never ring for these bookkeeping events.
     if (type === 'session.created' || type === 'session.updated') {
       noteChildSession(props);
+      return;
+    }
+    if (type === 'session.execution.started') {
+      if (sid && CHILD_SESSIONS.has(sid)) CHILD_RUNNING.add(sid);
       return;
     }
     let kind = KIND_BY_EVENT[type] || null;
@@ -249,9 +303,14 @@ function handleEvent(event) {
       kind = 'question';
     }
     if (!kind) return;
-    const sid = sessionIdOf(props);
     // Subagent finished/failed while the main task continues: stay silent.
-    if ((kind === 'complete' || kind === 'error') && sid && CHILD_SESSIONS.has(sid)) return;
+    if ((kind === 'complete' || kind === 'error') && sid && CHILD_SESSIONS.has(sid)) {
+      CHILD_RUNNING.delete(sid);
+      return;
+    }
+    // Parent paused to wait for a background subagent: not a finished turn.
+    // The parent's final execution (after the job ends) rings instead.
+    if (type === 'session.execution.succeeded' && CHILD_RUNNING.size > 0) return;
     // Same-session double-fire (idle + status for one completion): ring once.
     if (cooledDown(kind, sid)) return;
     alarm(kind);

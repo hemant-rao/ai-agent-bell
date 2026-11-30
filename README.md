@@ -10,7 +10,7 @@
 
 Give your AI a long task. Go make tea. The bell calls you back. That is the whole idea.
 
-Works with **OpenCode**, **Claude Code**, **Codex CLI**, and any terminal tool. Global-only install: zero project impact, never ships in your build, zero dependencies.
+Works with **OpenCode**, **Claude Code**, **Codex CLI**, and any terminal tool — on **Windows, macOS, Linux and WSL**. Global-only install: zero project impact, never ships in your build, zero dependencies.
 
 **Safety & trust:** runs locally with zero dependencies — no network calls, no usage tracking, no install scripts, and it never reads or writes your project. See [Permissions & security](#permissions--security) and [SECURITY.md](./SECURITY.md).
 
@@ -59,6 +59,8 @@ No coding needed. Three commands and you are done.
 npm i -g ai-agent-bell
 ```
 
+(No global install wanted? `npx ai-agent-bell setup` works too — setup copies the engine into your home folder, so the hooks keep working after the npx cache is cleaned.)
+
 **Step 2 — Connect it to your AI tool** (one time, home folder only):
 
 ```bash
@@ -85,7 +87,9 @@ ai-agent-bell test
 
 You should hear your saved count (5 by default). Done! Now give your AI a long task and walk away.
 
-> **After every update, run `ai-agent-bell setup` again** — `setup` copies the plugin file fresh (old copies never update themselves). Then restart the AI tool.
+Not sure everything is wired? Run `ai-agent-bell doctor` — it checks every tool and tells you the exact fix.
+
+> **After every update, run `ai-agent-bell setup` again** — `setup` refreshes the engine copy and the plugin file (old copies never update themselves). Then restart the AI tool.
 
 ---
 
@@ -112,7 +116,7 @@ ai-agent-bell --event warning
 Small print, honestly told:
 
 - In Claude Code, "finished" means one answer finished, not necessarily the whole task. That is still exactly when you want to look.
-- In OpenCode, mid-task noise stays silent by design: subagent (Task-tool child) completions, `busy` status transitions, and non-question tool runs never ring. Duplicate deliveries of the same completion (2.x hands every event to several plugin instances; 1.x double-fired `session.idle` + `session.status`) ring once.
+- In OpenCode, mid-task noise stays silent by design: subagent (Task-tool child) completions, background-job waits (2.4.x), `busy` status transitions, and non-question tool runs never ring. Duplicate deliveries of the same completion (2.x hands every event to several plugin instances; 1.x double-fired `session.idle` + `session.status`) ring once.
 
 ---
 
@@ -130,6 +134,9 @@ Small print, honestly told:
 | Turn off global click/key stop | `ai-agent-bell config --key-stop off` |
 | Same, one alarm only | `ai-agent-bell --no-key-stop` |
 | Quieter console (sound still plays) | `ai-agent-bell --quiet` |
+| Check every integration, get the exact fix | `ai-agent-bell doctor` |
+| Remove everything setup added (yours is kept) | `ai-agent-bell uninstall` |
+| Remove just one tool's wiring | `ai-agent-bell uninstall --tools claude` |
 | Show help / version | `ai-agent-bell --help` · `ai-agent-bell --version` |
 
 Rules that make life easy:
@@ -181,15 +188,18 @@ ai-agent-bell --event question --times 3
 
 `ai-agent-bell setup` touches **home-directory configs only**. Your project folders are never touched.
 
+First it copies the bell's small runtime (no dependencies) to `~/.config/ai-agent-bell/engine/`. Every hook then runs that local copy — `node "<home>/.config/ai-agent-bell/engine/bin/ai-agent-bell.js" --event complete` — so a ring never downloads anything, never depends on where npm put the package, and works the same in cmd, PowerShell, bash and zsh. All paths are worked out on your machine at setup time; there is nothing to edit by hand.
+
 | Tool | What setup writes | What it means |
 |---|---|---|
 | **OpenCode** | `~/.config/opencode/plugins/ai-agent-bell.js` (fresh copy, baked CLI + node paths; 2.x default-definition shape, still compatible with 1.18.29+) | `session.execution.succeeded` → complete · `session.execution.failed` → error (2.x — 1.18.x used `session.idle` / idle-only `session.status` → complete · `session.error` → error) · `permission.asked` / `form.created` → question (2.x) · `permission.updated` / `question.asked` / question-tool → question (1.x) |
-| **Claude Code** | global `~/.claude/settings.json` hooks (merged, yours preserved) | `Stop` → complete · `StopFailure` → error · `Notification` → question (matcher restricted to actionable types only: `permission_prompt\|idle_prompt\|elicitation_dialog\|elicitation_url_dialog\|agent_needs_input`) |
-| **Codex CLI** | global `~/.codex/config.toml` block (appended once) | `[[hooks.Stop]]` → complete · `[[hooks.PermissionRequest]]` → question. Never a top-level `notify` key (that would risk a duplicate-TOML-key parse error). |
+| **Claude Code** | the `"hooks"` object of global `~/.claude/settings.json` (merged in place; your own hooks, matchers and settings are preserved) | `Stop` → complete · `StopFailure` → error · `Notification` → question (matcher restricted to actionable types only: `permission_prompt\|idle_prompt\|elicitation_dialog\|elicitation_url_dialog\|agent_needs_input`) |
+| **Codex CLI** | one marked block in global `~/.codex/config.toml` (appended once, refreshed in place; line endings kept) | `[[hooks.Stop]]` → complete · `[[hooks.PermissionRequest]]` → question. Never a top-level `notify` key (that would risk a duplicate-TOML-key parse error). |
 
 Notes worth knowing:
 
-- **OpenCode plugin is a copy.** Updating the npm package never refreshes it — re-run `ai-agent-bell setup` after every update, then restart OpenCode (plugins load at startup).
+- **Engine and OpenCode plugin are copies.** Updating the npm package never refreshes them — re-run `ai-agent-bell setup` after every update, then restart the AI tool (plugins load at startup). `ai-agent-bell doctor` tells you when the copy is older than the installed package.
+- **Upgrading from 1.0.x fixes Claude Code.** Versions up to 1.0.8 wrote the Claude hooks next to `"hooks"` instead of inside it, where Claude Code never reads them — so Claude Code never rang. Running `setup` once moves them to the right place (your other settings are untouched).
 - **No double ringing.** Setup removes its own pre-release copy (`ai-task-alarm.js`) and rebrands old hook commands (`ai-task-alarm` / `ai-alarm` → `ai-agent-bell`) in place. It warns about foreign DIY files using `-WindowStyle Hidden` (that flag minimizes your terminal) but never deletes files it did not create.
 - **Never in a project.** Manual wiring (instead of `setup`): copy `adapters/claude-settings-snippet.json` into global `~/.claude/settings.json`, append `adapters/codex-config-snippet.toml` to global `~/.codex/config.toml`, or add `"plugins": ["ai-agent-bell"]` to global opencode config (V2; older 1.x used the `"plugin"` key). Never put these inside a project folder.
 
@@ -212,13 +222,12 @@ Nothing here ever minimizes or hides your windows — the bell only ever makes s
 - It only changes settings files in **your home folder** (`~/.config/...`, `~/.claude/...`, `~/.codex/...`). Your project folders are never touched.
 - It only **makes sound**. It cannot change code, break tests, or end up in your app.
 - Zero dependencies. Node 18+.
-- Remove it any time:
+- Remove it any time — every hook, the plugin copy, the engine and its settings, nothing of yours:
 
 ```bash
+ai-agent-bell uninstall
 npm rm -g ai-agent-bell
 ```
-
-(Then delete its 2–3 lines from the settings files listed above, if you want every trace gone.)
 
 ---
 
@@ -228,10 +237,10 @@ The bell is a **local** tool. Published runtime files make no network calls, sen
 
 | Capability | Why it exists | Where |
 |---|---|---|
-| **Shell access** | Play the alarm; show a best-effort desktop toast | `notifications/sound.js` runs `powershell -NoProfile -NonInteractive -Command ...` on Windows, `afplay` on macOS, and `paplay` / `beep` on Linux. `notifications/desktop.js` uses PowerShell / `osascript` / `notify-send` for the optional toast. The OpenCode plugin spawns the CLI with the same Node binary that installed it. |
-| **Filesystem access** | `setup` writes global home-directory config; the alarm reads its repeat count | `~/.config/opencode/plugins/ai-agent-bell.js`, `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.config/ai-agent-bell/config.json`, plus temp lock files under `os.tmpdir()/ai-agent-bell-locks`. Your project folders are never read or written. |
+| **Shell access** | Play the alarm; show a best-effort desktop toast | `notifications/sound.js` runs `powershell -NoProfile -NonInteractive -Command ...` on Windows (falls back to `pwsh`; WSL uses the Windows host's `powershell.exe`), `afplay` on macOS, and `paplay` / `pw-play` / `canberra-gtk-play` / `beep` on Linux. `notifications/desktop.js` uses PowerShell / `osascript` / `notify-send` for the optional toast — values are passed as environment variables or arguments, never spliced into script code. The OpenCode plugin spawns the CLI with the same Node binary that installed it. |
+| **Filesystem access** | `setup` writes global home-directory config; the alarm reads its repeat count | `~/.config/ai-agent-bell/` (engine copy + `config.json`), `~/.config/opencode/plugins/ai-agent-bell.js`, `~/.claude/settings.json`, `~/.codex/config.toml`, plus temp lock files under `os.tmpdir()/ai-agent-bell-locks` (old ones are swept automatically). Files are written atomically; a settings file that is not valid JSON is never overwritten. Your project folders are never read or written. |
 | **Global key/click watcher (Windows)** | Stop the alarm from anywhere, even when the terminal is minimized | `notifications/sound.js` polls `user32.GetAsyncKeyState` every 50 ms for a fixed list of mouse buttons and keys. It checks pressed/not pressed only — no key content, no history, no storage, no network. |
-| **Network** | Not used | No runtime file makes a network request. |
+| **Network** | Not used | No runtime file makes a network request, and hooks run the local engine copy (no `npx`, no registry lookup on any ring). Only if your home folder path contains a shell-special character (double quote, `$`, backtick, `%` or `!`) do hooks fall back to `npx` — pinned to the exact installed version, never "latest". |
 | **Install scripts** | Not used | `package.json` has no `preinstall`, `install`, or `postinstall` script. |
 
 ### Turn the global watcher off
@@ -259,12 +268,14 @@ Security reports: see [SECURITY.md](./SECURITY.md). Please do not open a public 
 
 | Problem | Fix |
 |---|---|
-| No sound at all | Did you restart the AI tool after `setup`? Run `ai-agent-bell test` — if the test rings, the bell works and the tool just needs a restart. |
+| No sound at all | Run `ai-agent-bell doctor` — it checks Node, the engine, the sound player and every tool, and prints the exact fix. Then: did you restart the AI tool after `setup`? If `ai-agent-bell test` rings, the bell works and the tool just needs a restart. |
+| Claude Code never rang (1.0.x) | Fixed in 1.1.0: older versions wrote the hooks outside `"hooks"`. Run `ai-agent-bell setup` once, then restart Claude Code. |
 | Updated the package but still silent | Run `ai-agent-bell setup` again — `setup` copies the plugin file fresh (old copies never update themselves). Then restart the AI tool. |
 | Bell rings twice, or the window minimizes | Another alarm plugin is also active (for example, a hand-made `task-alarm.js`). Run `ai-agent-bell setup` — it removes its own old copies and warns about foreign files using `-WindowStyle Hidden` (that flag minimizes your terminal). Disable or delete the named file, then restart the AI tool. |
 | Bell rings on every little message | In Claude Code, some notifications are informational. The hook only fires for messages where **you must act** (approvals, questions). If it still feels chatty, lower the count: `ai-agent-bell config --times 3`. In OpenCode, mid-task events (subagent completions, busy transitions) are already silenced — if you still hear them, re-run `setup` to pick up the latest guards. |
 | I changed the count but nothing changed | Run `ai-agent-bell test` — it rings your saved count straight from the file. Every hook reads that same file, so no `setup` again and no restart needed. |
-| Settings file got corrupted | Setup backs it up (`settings.json.bak-<timestamp>`) and recreates it instead of overwriting. Your old content is in the backup. |
+| Setup says a settings file is "not valid JSON" | Setup never overwrites a file it cannot read — nothing was changed. Fix the JSON (or delete the file), then run `ai-agent-bell setup` again. |
+| I want it gone | `ai-agent-bell uninstall` removes every hook, the plugin copy and the engine (your own settings stay), then `npm rm -g ai-agent-bell`. |
 | I work on a remote machine (SSH) | Sound plays **where the AI runs** — on the remote machine, not your laptop. For remote work, use a phone/push notifier instead. |
 | My machine has no Node.js | See `adapters/no-node-fallback.md` — plain system commands that ring without this package. |
 
@@ -280,8 +291,8 @@ No. It runs locally, makes sound, nothing else. No network calls, no usage track
 **Why does it need shell and file access?**
 The shell is used only to play the alarm and a best-effort desktop toast. `setup` writes only global files in your home folder. Nothing reads or writes your project. See [Permissions & security](#permissions--security).
 
-**Does it work on macOS / Linux?**
-Core alarm works wherever Node 18+ runs. The global click/key-stop watcher is Windows-optimized; on other systems the alarm plays its N rounds and stops by itself.
+**Does it work on macOS / Linux / WSL?**
+Yes, wherever Node 18+ runs. macOS uses the built-in system sounds; Linux uses PulseAudio, PipeWire or libcanberra (whichever is installed) and falls back to the terminal bell; WSL rings through the Windows host's speakers. The global click/key-stop watcher is Windows-only (also under WSL); elsewhere, press a key in the terminal or let the N rounds finish. `ai-agent-bell doctor` shows which sound player it found.
 
 **Can I use it in CI?**
 The test suite is silent by design (`npm test` never plays sound). The alarm itself is meant for interactive terminals, not CI logs.
@@ -290,9 +301,9 @@ The test suite is silent by design (`npm test` never plays sound). The alarm its
 Yes — it is just a CLI:
 
 ```bash
-npx -y ai-agent-bell --event complete
-npx -y ai-agent-bell --event question --times 3
-npx -y ai-agent-bell --event error
+ai-agent-bell --event complete
+ai-agent-bell --event question --times 3
+ai-agent-bell --event error
 ```
 
 **Why 5 rings by default?**
@@ -308,7 +319,7 @@ How it is built (you never need to open this to *use* the bell):
 bin/ai-agent-bell.js     the command (setup / config / test / alarm)
 detectors/               what happened (completion, input-needed, error, warning + registry)
 notifications/           how it tells you (sound, desktop toast, terminal bell)
-lib/                     repeat-count file + orchestration
+lib/                     repeat-count file, orchestration, engine copy, per-tool setup/doctor/uninstall
 adapters/                copy-paste pieces for each AI tool
 tests/                   silent test suite
 tools/                   live checks: opencode compatibility (verify:opencode) + ring acceptance (ring-check)
@@ -357,6 +368,15 @@ No-Node fallback: `adapters/no-node-fallback.md`.
 
 ## Changelog
 
+- **1.1.0** — Reliability and trust release.
+  - **Claude Code now actually rings.** Up to 1.0.8, setup wrote the hooks next to `"hooks"` in `~/.claude/settings.json` instead of inside it, so Claude Code never ran them. Setup now writes them inside `"hooks"` and moves misplaced 1.0.x entries automatically (your own hooks, matchers and settings are kept). Verified with a real Claude Code session.
+  - **No network on any ring.** Hooks no longer call `npx -y ai-agent-bell` (an unpinned registry lookup on every turn). Setup copies the engine to `~/.config/ai-agent-bell/engine/` and hooks run it with `node`. `npx ai-agent-bell setup` therefore works without a global install, and the OpenCode plugin no longer breaks when the npx cache is cleaned.
+  - **`--key-stop off` really turns the global watcher off.** Before, it only skipped the terminal key listener while the Windows click/key watcher kept running.
+  - **New `ai-agent-bell doctor`** checks Node, the engine, the sound player and every tool, and prints the exact fix. **New `ai-agent-bell uninstall`** removes everything setup added and nothing of yours.
+  - **Works on more machines.** `pwsh` fallback when Windows PowerShell is missing, WSL rings through the Windows host, Linux also tries PipeWire (`pw-play`) and libcanberra, and macOS/Linux get a real fallback sound in the OpenCode plugin.
+  - **Safer everywhere.** The desktop toast no longer blocks the alarm or the OpenCode process, and macOS toast text can no longer break out of the AppleScript. Spawn errors can never crash the host. Settings files are written atomically, a settings file that is not valid JSON is never overwritten, and UTF-8 BOM and CRLF files are handled. Old lock files are swept. The hook timeout is computed from the longest alarm (no more cut-off rings at high counts), and the terminal bell is only written to a real terminal.
+  - **No double ring while a background subagent runs (OpenCode 2.4).** A parent turn that waits for a Task subagent briefly reports success before the job finishes; that pause used to ring one extra time. The bell now waits for the real turn end (and still rings exactly once). Verified live on opencode 2.4.3 with the full ring gate.
+  - `verify:opencode` accepts the package-folder plugin path that opencode 2.3.x reports.
 - **1.0.8** — Documentation-only release: add Odio Book sponsorship sections and npm funding metadata. No runtime changes.
 - **1.0.7** — Security/trust pass with **no default behaviour change**: README "Permissions & security" + `SECURITY.md`; optional `keyStop` config (`--no-key-stop`, `config --key-stop off`, default remains on); PowerShell calls now use `-NonInteractive` and the desktop toast passes values as environment variables instead of interpolating them into a command; manual GitHub Actions workflow stages releases with npm provenance; `setup` ends with a green **AI AGENT BELL** success/trust banner (plain text when piped) and simpler English result lines. Tests cover the new config/flag paths and the banner.
 - **1.0.6** — OpenCode 2.x ringing fix (1.0.5 was silent on 2.x): finished turns ring from `session.execution.succeeded` and failures from `session.execution.failed` (2.x no longer emits `session.idle`/`session.status`). The host runs several plugin instances per server, so dupe suppression now claims through an exclusive lock file (temp dir) — one bell per completion instead of four overlapping alarms. Subagent (Task-tool child) completions, busy transitions and `form.cancelled` stay silent. Verified live on opencode 2.0.32: complete/question/error each ring exactly once; child sessions ring nothing. Release gate added the same day so the bell can never silently regress again: `npm run ring-check` (live acceptance — real sessions, process-verified single alarms, subagent-silence proof; multiple full passes on the clean build).

@@ -33,7 +33,8 @@ AI Agent Bell is a global CLI/plugin that makes an audible alarm when an AI codi
 It deliberately:
 
 - runs the system shell to play the alarm and show a best-effort desktop toast
-- writes or merges global settings in your home directory during `setup`
+- writes or merges global settings in your home directory during `setup`, and copies its own runtime to `~/.config/ai-agent-bell/engine/` so hooks run locally (no `npx`, no network on any ring)
+- removes exactly what it added with `uninstall` (your own settings are never touched)
 - reads and writes a small config file for the repeat count and the global key/click stop setting
 - optionally polls global key state on Windows so the alarm can be stopped from anywhere
 
@@ -44,6 +45,7 @@ It deliberately:
 - no install scripts (`preinstall`, `install`, `postinstall`)
 - no runtime dependencies
 - no reading or writing of your project folders
+- no overwriting of a settings file it cannot parse (it reports and leaves it alone)
 
 See [README → Permissions & security](README.md#permissions--security) for the exact commands and file paths.
 

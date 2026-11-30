@@ -21,11 +21,12 @@ zero project impact, CMD/terminal only, zero dependencies, Node 18+.
 ## Architecture (flat on purpose)
 
 ```
-bin/ai-agent-bell.js     CLI: alarm / test / config / setup (strict arg parser, exit 2 on misuse)
+bin/ai-agent-bell.js     CLI: alarm / test / config / setup / doctor / uninstall (strict arg parser, exit 2 on misuse)
 detectors/               WHAT happened: completion, input-required, error, warning + index.js registry
                          (single source of truth: CLI, plugins and setup all resolve through it)
 notifications/           HOW it tells you: sound.js (engine), desktop.js (toast), terminal.js (bell+line)
-lib/                     config.js (repeat-count file) + alarm.js (orchestrator)
+lib/                     config.js (repeat-count file) + alarm.js (orchestrator) + engine.js (stable
+                         engine copy, hook command builder) + integrations.js (per-tool setup/doctor/uninstall)
 adapters/                copy-paste pieces per tool (opencode-plugin.js, claude/codex snippets, no-node-fallback.md)
 tests/smoke.js           silent suite (never plays sound; stubs children; fake HOME)
 tools/verify-opencode.js live host check: real opencode must load the plugin (throwaway HOME)
@@ -169,6 +170,50 @@ index.mjs                opencode npm-plugin entry (fire-and-forget, quiet, keyS
   dirs may be such a local install, not a registry release — check the hash
   dir's root `package.json` (`_npx.packages`) before concluding anything.
 
+- Gotcha (found 2026-11-28, shipped in every 1.0.x): `setupClaude()` wrote
+  Stop/StopFailure/Notification at the TOP level of ~/.claude/settings.json
+  (`cfg[key]` instead of `cfg.hooks[key]`), so Claude Code NEVER rang; the
+  smoke test asserted the wrong shape (`claude.Stop`) and passed. Fixed in
+  1.1.0: hooks go inside `"hooks"`, setup strips our misplaced top-level
+  entries (foreign top-level data untouched), `doctor` flags the old shape.
+  Live-verified: real `claude -p` turn -> exactly one `--event complete`.
+- Gotcha (found 2026-11-28): `keyStop:false` only skipped the stdin listener;
+  the Windows GetAsyncKeyState watcher always ran, so `config --key-stop off`
+  did nothing for click-stop. 1.1.0 splits it: `keyStop` (global watcher +
+  stdin, from config) vs `stdinStop` (false in index.mjs so the OpenCode TUI
+  stdin is never touched; the watcher still follows config there).
+- Engine copy (1.1.0): setup copies bin/lib/detectors/notifications/adapters
+  + package.json + LICENSE to `~/.config/ai-agent-bell/engine/` (staged dir +
+  rename swap, in-place copy fallback). Claude/Codex hooks run
+  `node "<engine>/bin/ai-agent-bell.js" --event X` (forward slashes, only the
+  path quoted -> works in cmd, PowerShell, bash, zsh); a home path with
+  `" $ \` % !` falls back to version-PINNED npx. The OpenCode plugin bakes the
+  same engine CLI. Re-run setup after updates; `doctor` warns on version skew.
+- Gotcha: the adapter's NODE_BIN guard regex must be `/node(js)?(\.exe)?$/i`
+  (`nodejs?` requires a "j" and silently fell back to PATH node — caught by
+  the D1 smoke check).
+- Gotcha (found 2026-11-30 during the 1.1.0 pre-release gate, opencode 2.4.3):
+  background Task subagents changed what "parent finished" means. A parent
+  turn that launches a subagent emits `session.execution.succeeded` when it
+  pauses to wait (`waiting for 1 background job`, T+4s), then a new
+  `session.execution.started` when the job ends, then a second
+  `execution.succeeded` (T+98s). The 15s cooldown cannot merge those, so the
+  child ring-check saw TWO `complete` alarms. The child guard itself was
+  fine (child completion was silent) — the duplicate was the parent pausing.
+  FIX in both entries: track child `session.execution.started` in
+  `CHILD_RUNNING`, clear it on the child's terminal event, and suppress a
+  parent `session.execution.succeeded` while any child is running; the
+  parent's final success rings exactly once. Smoke encodes the exact 2.4.3
+  sequence (adapter 12 spawns, npm entry 8). Live: child scenario 1/1 then
+  full ring-check 6/6 PASS on 2.4.3 (`--model
+  nvidia/minimaxai/minimax-m3.1-flash --runs 3`), verify:opencode 12/12 on
+  2.4.3. Session payloads still say `version: 2.3.2` (cosmetic).
+- opencode 2.3.2 reports `/api/plugin` `source.path` as the package FOLDER
+  (2.0.32 reported the entry file); verify-opencode's isPackaged accepts both.
+- Author machine note (2026-11-28): bare PowerShell startup measured 10-28 s
+  under load (1.0.8 equally slow), hence the generous derived hook timeout
+  (HOOK_TIMEOUT_S = 30 x 1.3 s + 60 s headroom = 99 s).
+
 ## Key behaviors (hard-won, do not regress)
 
 1. **Repeat count** lives in ONE file: `~/.config/ai-agent-bell/config.json`
@@ -207,9 +252,12 @@ index.mjs                opencode npm-plugin entry (fire-and-forget, quiet, keyS
      (duplicate-TOML-key risk). Migrates our own old `notify` line.
    - Pre-release brand migration (`ai-task-alarm`/`ai-alarm` → `ai-agent-bell`)
      is built into setup for all three tools (markers, commands, matchers).
-5. **Setup never destroys user data**: corrupt claude JSON → `.bak` + recreate;
-   non-array hook keys skipped with a note; everything idempotent (re-runs add
-   nothing); unknown `--tools`/args → exit 2 with message.
+5. **Setup never destroys user data**: unparseable claude JSON → reported,
+   file left untouched, setup exits 1 (1.1.0; before it was .bak + recreate);
+   non-array hook keys skipped with a note; atomic writes; BOM/CRLF kept;
+   everything idempotent (re-runs write nothing); unknown `--tools`/args →
+   exit 2 with message. `uninstall` removes only our entries/block/plugin
+   (and with no --tools also the engine + config dir).
 
 ## The ring is sacred (hard rule — added 2026-10-18, after the SECOND silence incident)
 
@@ -254,6 +302,27 @@ cooldowns, guards, `setup`):
    weekly canary bell-level too.
 
 ## Release state
+
+- `1.1.0` (prepared 2026-11-28, NOT yet published/committed): Claude hooks
+  fix, engine copy (no npx), real key-stop off, doctor/uninstall, pwsh/WSL/
+  PipeWire/canberra fallbacks, async toast, crash-proof spawns, lock sweep,
+  atomic writes, OpenCode 2.4 background-subagent double-ring fix (2026-11-30).
+  Evidence: npm test 190/190 (2026-11-28 twice; 2026-11-30 after the 2.4.3
+  fix), verify:opencode 12/12 on opencode 2.4.3 (2026-11-30), live Claude
+  Code turn -> exactly one `complete`, ring-check 6/6 on opencode 2.4.3
+  (2026-11-30, `--model nvidia/minimaxai/minimax-m3.1-flash --runs 3`; the
+  default `omniroute/coding` is a local router on 127.0.0.1:20128 that must be
+  running, otherwise every session errors with ECONNREFUSED).
+- ring-check gotcha (2026-11-28): its PowerShell process poller can take
+  10-30 s to start on a busy machine while a turn ends in ~3 s, so it saw
+  "0 samples" and reported a silent bell that HAD rung (proved with an
+  independent pre-warmed observer). Fixed: the poller prints READY after its
+  first full pass and every scenario/quiet-window waits for it. Also: other
+  Claude Code sessions' own Stop/idle hooks spawn engine alarms that
+  ring-check counts — run it in the foreground, not while another agent
+  session ends turns. New `--model` / RING_CHECK_MODEL option.
+  The author machine is already set up from the REPO (engine v1.1.0 in
+  ~/.config/ai-agent-bell/engine; Claude/Codex/OpenCode point at it).
 
 - `1.0.5` (2026-10-18) — opencode 2.x support (see gotcha above): V2 default
   definition + event-subscribe port, `form.created` → question, `.data`

@@ -7,7 +7,8 @@
  *
  * Dispatches to the shared engine (detectors/ + notifications/) via lib/alarm.
  * Fire-and-forget, plugin-safe: quiet (the TUI already shows state) and
- * keyStop:false (never steals keys from the opencode TUI).
+ * stdinStop:false (never touches the opencode TUI's stdin; the global
+ * click/key watcher still follows the saved keyStop setting).
  * Sound-only side effect. No project files touched, nothing added to builds.
  *
  * Module shape (probed on opencode 2.0.32): the server reads the DEFAULT
@@ -35,6 +36,11 @@ import alarmLib from './lib/alarm.js';
 // adapters/opencode-plugin.js (that file is self-contained, so logic is
 // duplicated, not imported — keep both in sync).
 const CHILD_SESSIONS = new Set();
+// 2.4.x background jobs: a parent turn that launches a subagent emits
+// execution.succeeded while it pauses to wait, then starts a new execution
+// when the job finishes. The first one is mid-task, not "done" — track child
+// executions so the parent only rings on its final success.
+const CHILD_RUNNING = new Set();
 const COOLDOWN_MS = { complete: 15000, question: 3000, error: 3000, warning: 0 };
 
 // Cooldown per (kind + session): kills double-fires — 1.x 'session.idle' +
@@ -43,6 +49,28 @@ const COOLDOWN_MS = { complete: 15000, question: 3000, error: 3000, warning: 0 }
 // 2.0.32). In-memory timers only dedup one instance, so the claim lives in
 // exclusive lock files under the OS temp dir: the first instance rings, the
 // others see a fresh claim and stay silent (mirrors the adapter copy).
+// Claims older than this are history: swept once per process so the lock
+// folder never grows without bound (one tiny file per session otherwise).
+const SWEEP_AFTER_MS = 6 * 3600 * 1000;
+let swept = false;
+function sweepLocks(dir) {
+  if (swept) return;
+  swept = true;
+  try {
+    const cutoff = Date.now() - SWEEP_AFTER_MS;
+    for (const f of fs.readdirSync(dir)) {
+      const p = path.join(dir, f);
+      try {
+        if (fs.statSync(p).mtimeMs < cutoff) fs.unlinkSync(p);
+      } catch (_) {
+        /* another instance got there first */
+      }
+    }
+  } catch (_) {
+    /* best effort */
+  }
+}
+
 function cooledDown(kind, sid) {
   const ms = COOLDOWN_MS[kind] || 0;
   if (ms <= 0) return false;
@@ -64,6 +92,7 @@ function cooledDown(kind, sid) {
   };
   try {
     fs.mkdirSync(dir, { recursive: true });
+    sweepLocks(dir);
     if (claim()) return false;
     let age = null;
     try {
@@ -102,19 +131,27 @@ function handleEvent(event) {
   const type = event && event.type;
   if (!type) return;
   const props = (event && (event.data || event.properties)) || {};
+  const sid = sessionIdOf(props);
   if (type === 'session.created' || type === 'session.updated') {
     const info = props.info || {};
-    const sid = sessionIdOf(props);
     const pid = props.parentID || props.parentId || info.parentID || info.parentId || '';
     if (sid && pid) CHILD_SESSIONS.add(sid);
     return;
   }
+  if (type === 'session.execution.started') {
+    if (sid && CHILD_SESSIONS.has(sid)) CHILD_RUNNING.add(sid);
+    return;
+  }
   const det = detectors.forToolEvent('opencode', event);
   if (!det) return;
-  const sid = sessionIdOf(props);
-  if ((det.id === 'complete' || det.id === 'error') && sid && CHILD_SESSIONS.has(sid)) return;
+  if ((det.id === 'complete' || det.id === 'error') && sid && CHILD_SESSIONS.has(sid)) {
+    CHILD_RUNNING.delete(sid);
+    return;
+  }
+  // Parent paused to wait for a background subagent: not a finished turn.
+  if (det.id === 'complete' && type === 'session.execution.succeeded' && CHILD_RUNNING.size > 0) return;
   if (cooledDown(det.id, sid)) return;
-  alarmLib.playAlarm({ event: det.id, quiet: true, keyStop: false }).catch(() => {});
+  alarmLib.playAlarm({ event: det.id, quiet: true, stdinStop: false }).catch(() => {});
 }
 
 export default {
