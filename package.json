@@ -89,14 +89,16 @@
     "adapters/",
     "index.mjs",
     "AGENTS.md",
+    "llms.txt",
     "README.md",
     "SECURITY.md",
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --check bin/ai-agent-bell.js && node --check lib/alarm.js && node --check lib/config.js && node --check lib/engine.js && node --check lib/integrations.js && node --check lib/recommend.js && node --check index.mjs && node --check detectors/index.js && node --check detectors/completion.js && node --check detectors/input-required.js && node --check detectors/error.js && node --check detectors/warning.js && node --check notifications/sound.js && node --check notifications/desktop.js && node --check notifications/terminal.js && node --input-type=module --check < adapters/opencode-plugin.js && node --check tools/verify-opencode.js && node --check tools/ring-check.js && node tests/smoke.js",
+    "test": "node --check bin/ai-agent-bell.js && node --check lib/alarm.js && node --check lib/config.js && node --check lib/engine.js && node --check lib/integrations.js && node --check lib/recommend.js && node --check index.mjs && node --check detectors/index.js && node --check detectors/completion.js && node --check detectors/input-required.js && node --check detectors/error.js && node --check detectors/warning.js && node --check notifications/sound.js && node --check notifications/desktop.js && node --check notifications/terminal.js && node --input-type=module --check < adapters/opencode-plugin.js && node --input-type=module --check < tools/check-package.mjs && node --check tools/verify-opencode.js && node --check tools/ring-check.js && node tests/smoke.js",
     "verify:opencode": "node tools/verify-opencode.js",
     "ring-check": "node tools/ring-check.js",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test && npm run check:package",
+    "check:package": "node tools/check-package.mjs"
   }
 }

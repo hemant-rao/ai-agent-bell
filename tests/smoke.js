@@ -342,7 +342,16 @@ async function main() {
     'exports map and main both point at index.mjs',
     !!pkg.exports && pkg.exports['.'] === './index.mjs' && pkg.main === 'index.mjs'
   );
-  check('prepublishOnly runs the test suite before any publish', pkg.scripts.prepublishOnly === 'npm test');
+  check(
+    'prepublishOnly runs the test suite before any publish',
+    /^npm test\b/.test(pkg.scripts.prepublishOnly || '')
+  );
+  check(
+    'prepublishOnly also guards the publish surface',
+    (pkg.scripts.prepublishOnly || '').includes('check:package') &&
+      pkg.scripts['check:package'] === 'node tools/check-package.mjs'
+  );
+  check('llms.txt ships so AI tools can read what this is', pkg.files.includes('llms.txt'));
   check(
     'verify:opencode script wires the live host check',
     pkg.scripts['verify:opencode'] === 'node tools/verify-opencode.js'

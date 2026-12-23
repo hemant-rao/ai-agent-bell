@@ -75,7 +75,12 @@ need to call it by hand — `ai-agent-bell doctor` says which is the case.
 - **No network calls, no telemetry.** Do not add either, for any reason.
 - Ring count lives in one file: `~/.config/ai-agent-bell/config.json`. Hooks
   call the CLI with no count so one edit changes every tool.
-- Run `npm test` (syntax checks + `tests/smoke.js`) before any commit.
+- Run `npm test` (syntax checks + `tests/smoke.js`) and
+  `npm run check:package` before any commit. The second one packs a dry run and
+  fails if a runtime file, doc or bin target is missing from the tarball, or if
+  `tests/`, `tools/`, CI or notes leak into it.
+- A new command, flag or event means updating **all** of: the CLI, `--help`,
+  `README.md`, `AGENTS.md`, `llms.txt`, and a `tests/smoke.js` assertion.
 - Layout: `bin/` CLI · `lib/` engine, config, integrations, recommend ·
   `detectors/` the four events · `notifications/` sound, desktop, terminal ·
-  `adapters/` per-tool hook snippets.
+  `adapters/` per-tool hook snippets · `llms.txt` machine-readable summary.

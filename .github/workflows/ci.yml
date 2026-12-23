@@ -35,3 +35,5 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Run the silent test suite (zero dependencies — nothing to install)
         run: npm test
+      - name: Check the publish surface (entry points, docs, no dev-file leaks)
+        run: npm run check:package

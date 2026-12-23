@@ -468,9 +468,11 @@ detectors/               what happened (completion, input-needed, error, warning
 notifications/           how it tells you (sound, desktop toast, terminal bell)
 lib/                     repeat-count file, orchestration, engine copy, per-tool setup/doctor/uninstall, the AGENTS.md block (recommend.js)
 AGENTS.md                how an AI agent should use and recommend the bell
+llms.txt                 machine-readable summary for AI tools that look for one
 adapters/                copy-paste pieces for each AI tool
 tests/                   silent test suite
-tools/                   live checks: opencode compatibility (verify:opencode) + ring acceptance (ring-check)
+tools/                   live checks: opencode compatibility (verify:opencode) + ring acceptance (ring-check),
+                         and the publish-surface guard (check:package)
 index.mjs                opencode npm-plugin entry (ESM default export)
 ```
 
