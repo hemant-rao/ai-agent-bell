@@ -40,6 +40,14 @@
  *   - The plugin registry fills in ASYNCHRONOUSLY after boot (~a few
  *     seconds): /api/plugin returns `data: []` at first and 90-ish entries
  *     later, so poll until non-empty instead of trusting the first answer.
+ *   - Non-empty is NOT enough. The ~90 BUILT-IN plugins land in one burst,
+ *     and a config/global plugin like ours is registered a beat later. A
+ *     harness that stops at the first non-empty answer samples that gap and
+ *     reports "no ai-agent-bell entry" on a plugin that loads perfectly.
+ *     That raced on cold CI runners (10 straight red canaries, Oct-Dec 2026)
+ *     while the same opencode build passed on a warm dev box. So each phase
+ *     polls for the entry it actually WANTS, and only calls it missing after
+ *     the entry has had the full window to appear.
  *
  * HOW IT STAYS SAFE
  *   - USERPROFILE/HOME point at a temp dir, so the real config and logs are
@@ -134,7 +142,10 @@ function killTree(pid) {
 
 // Boots a private opencode server for the throwaway HOME and returns its
 // /api/plugin list once the async registry has filled in.
-async function servePluginList(env, cwd, label) {
+// `want` (optional): keep polling until one entry satisfies it. Without it,
+// any non-empty list wins — that is the race documented above, so every
+// caller that looks for a specific plugin must pass one.
+async function servePluginList(env, cwd, label, want) {
   const port = await freePort();
   const serveArgs = ['serve', '--hostname', '127.0.0.1', '--port', String(port)];
   const child = IS_WIN
@@ -176,13 +187,19 @@ async function servePluginList(env, cwd, label) {
     }
     const auth = 'Basic ' + Buffer.from('opencode:' + pw).toString('base64');
     const url = 'http://127.0.0.1:' + port + '/api/plugin';
+    // Last non-empty snapshot seen, so a genuine miss can still be reported
+    // with the registry contents instead of an empty hand.
+    let seen = null;
     for (let i = 0; i < 90; i++) {
       try {
         const res = await fetch(url, { headers: { authorization: auth } });
         if (res.ok) {
           const json = await res.json();
           if (json && Array.isArray(json.data) && json.data.length > 0) {
-            return { ok: true, list: json };
+            seen = json;
+            // No predicate: any populated registry is the answer. With one,
+            // keep polling — the builtins arrive before a config plugin does.
+            if (!want || json.data.some(want)) return { ok: true, list: json };
           }
         }
       } catch (_) {
@@ -190,6 +207,11 @@ async function servePluginList(env, cwd, label) {
       }
       if (exited) break;
       await sleep(500);
+    }
+    if (seen) {
+      // The registry did fill in; the wanted entry simply never showed up.
+      // That is a real failure, and the caller reports it with detail.
+      return { ok: true, list: seen };
     }
     return { ok: false, detail: label + ': plugin registry never filled in (exited=' + exited + ')\n' + tail(out + err) };
   } finally {
@@ -204,6 +226,13 @@ const RESOLVE_SCRIPT =
 
 function bellEntries(result) {
   return result.ok ? result.list.data.filter((p) => p && p.id === 'ai-agent-bell') : [];
+}
+// A red canary has to say WHY on its own: how long we waited, how big the
+// registry got, and what our entry looked like if it was there at all.
+function missDetail(result, entries) {
+  if (entries.length) return JSON.stringify(entries);
+  const total = result.ok && result.list && Array.isArray(result.list.data) ? result.list.data.length : 0;
+  return 'no ai-agent-bell entry after the full wait (registry held ' + total + ' plugins)';
 }
 function isActive(p) {
   return !!(p.state && p.state.status === 'active');
@@ -274,13 +303,14 @@ async function main() {
     }
 
     // 3. Real host load, phase A: only the setup file-copy is installed.
-    const cycleA = await servePluginList(env, tmpHome, 'setup copy');
+    const wantA = (p) => p && p.id === 'ai-agent-bell' && isActive(p) && isSetupCopy(p, pluginFile);
+    const cycleA = await servePluginList(env, tmpHome, 'setup copy', wantA);
     check('private server boots and fills its registry (setup copy)', cycleA.ok, cycleA.detail);
     const entriesA = bellEntries(cycleA);
     check(
       'setup copy loads as ACTIVE on the real server',
-      entriesA.some((p) => isActive(p) && isSetupCopy(p, pluginFile)),
-      entriesA.length ? JSON.stringify(entriesA) : 'no ai-agent-bell entry'
+      entriesA.some(wantA),
+      missDetail(cycleA, entriesA)
     );
 
     // 4. Real host load, phase B: package only (duplicate IDs are rejected,
@@ -293,13 +323,14 @@ async function main() {
         path.join(configDir, 'opencode.json'),
         JSON.stringify({ $schema: 'https://opencode.ai/config.json', plugins: [installed] }, null, 2)
       );
-      const cycleB = await servePluginList(env, tmpHome, 'installed package');
+      const wantB = (p) => p && p.id === 'ai-agent-bell' && isActive(p) && isPackaged(p);
+      const cycleB = await servePluginList(env, tmpHome, 'installed package', wantB);
       check('private server boots and fills its registry (installed package)', cycleB.ok, cycleB.detail);
       const entriesB = bellEntries(cycleB);
       check(
         'installed package loads as ACTIVE on the real server',
-        entriesB.some((p) => isActive(p) && isPackaged(p)),
-        entriesB.length ? JSON.stringify(entriesB) : 'no ai-agent-bell entry'
+        entriesB.some(wantB),
+        missDetail(cycleB, entriesB)
       );
     }
 
