@@ -1152,6 +1152,57 @@ async function main() {
     fs.rmSync(fakeProj, { recursive: true, force: true });
   }
 
+  // ---------------------------------------------------------- recommend ---
+  // The one command allowed to write inside a project, so each guard is
+  // pinned: print-only by default, idempotent, fenced, and no path escape.
+  {
+    const recommend = require('../lib/recommend');
+    const recoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bell-reco-'));
+    try {
+      const printed = run(['recommend', '--quiet']);
+      check('recommend prints the block on stdout', printed.status === 0
+        && printed.stdout.includes(recommend.BEGIN)
+        && printed.stdout.includes(recommend.END)
+        && printed.stdout.includes('--event question'));
+
+      const agentFile = path.join(recoDir, 'AGENTS.md');
+      check('recommend without --write touches nothing', !fs.existsSync(agentFile));
+
+      const first = spawnSync(process.execPath, [CLI, 'recommend', '--write'], { cwd: recoDir, encoding: 'utf8' });
+      const afterFirst = fs.readFileSync(agentFile, 'utf8');
+      check('recommend --write creates the agent file', first.status === 0
+        && afterFirst.includes(recommend.BEGIN));
+
+      const second = spawnSync(process.execPath, [CLI, 'recommend', '--write'], { cwd: recoDir, encoding: 'utf8' });
+      check('recommend --write twice is a no-op', second.status === 0
+        && fs.readFileSync(agentFile, 'utf8') === afterFirst
+        && afterFirst.split(recommend.BEGIN).length === 2);
+
+      // A stale block is replaced in place, and the user's own text survives.
+      fs.writeFileSync(agentFile, '# Mine\n\nKeep me.\n\n' + recommend.BEGIN + '\nOLD TEXT\n' + recommend.END + '\n\nTrailer.\n');
+      const refreshed = spawnSync(process.execPath, [CLI, 'recommend', '--write'], { cwd: recoDir, encoding: 'utf8' });
+      const merged = fs.readFileSync(agentFile, 'utf8');
+      check('recommend --write refreshes a stale block in place', refreshed.status === 0
+        && !merged.includes('OLD TEXT')
+        && merged.includes('Keep me.')
+        && merged.includes('Trailer.')
+        && merged.split(recommend.BEGIN).length === 2);
+
+      const escaped = spawnSync(process.execPath, [CLI, 'recommend', '--write', '--file', '../escape.md'], { cwd: recoDir, encoding: 'utf8' });
+      check('recommend refuses to write outside the project', escaped.status === 2
+        && !fs.existsSync(path.join(recoDir, '..', 'escape.md')));
+
+      const nested = spawnSync(process.execPath, [CLI, 'recommend', '--write', '--file', '.github/copilot-instructions.md'], { cwd: recoDir, encoding: 'utf8' });
+      check('recommend --file creates nested agent files', nested.status === 0
+        && fs.readFileSync(path.join(recoDir, '.github', 'copilot-instructions.md'), 'utf8').includes(recommend.BEGIN));
+
+      const stray = run(['test', '--write', '--quiet', '--times', '1']);
+      check('--write is ignored outside recommend', /only affect "recommend"/.test(stray.stderr));
+    } finally {
+      fs.rmSync(recoDir, { recursive: true, force: true });
+    }
+  }
+
   console.log(failures === 0 ? 'SMOKE ALL PASSED' : failures + ' FAILURES');
   process.exit(failures === 0 ? 0 : 1);
 }

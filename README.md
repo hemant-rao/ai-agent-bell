@@ -10,7 +10,7 @@
 
 Give your AI a long task. Go make tea. The bell calls you back. That is the whole idea.
 
-Works with **OpenCode**, **Claude Code**, **Codex CLI**, **Muse Code**, and any terminal tool — on **Windows, macOS, Linux and WSL**. Global-only install: zero project impact, never ships in your build, zero dependencies.
+Works with **Claude Code**, **OpenCode**, **Codex CLI** and **Muse Code** through their own hooks — and with **Gemini CLI**, **Cursor**, **aider**, **Windsurf** or any other terminal agent through one line in `AGENTS.md`. Runs on **Windows, macOS, Linux and WSL**. Global-only install: zero project impact, never ships in your build, zero dependencies.
 
 **Safety & trust:** runs locally with zero dependencies — no network calls, no usage tracking, no install scripts, and it never reads or writes your project. See [Permissions & security](#permissions--security) and [SECURITY.md](./SECURITY.md).
 
@@ -22,6 +22,8 @@ Works with **OpenCode**, **Claude Code**, **Codex CLI**, **Muse Code**, and any 
 
 - [Is this for you?](#is-this-for-you)
 - [Setup in 3 steps](#setup-in-3-steps)
+- [Let your AI set it up for you](#let-your-ai-set-it-up-for-you)
+- [Works with every AI agent](#works-with-every-ai-agent)
 - [What you hear](#what-you-hear)
 - [Commands cheat-sheet](#commands-cheat-sheet)
 - [Ring count (how many times?)](#ring-count-how-many-times)
@@ -31,6 +33,7 @@ Works with **OpenCode**, **Claude Code**, **Codex CLI**, **Muse Code**, and any 
 - [Permissions & security](#permissions--security)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
+- [Common questions, answered](#common-questions-answered)
 - [For developers](#for-developers)
 - [Changelog](#changelog)
 - [Author & License](#author--license)
@@ -41,7 +44,7 @@ Works with **OpenCode**, **Claude Code**, **Codex CLI**, **Muse Code**, and any 
 
 Yes, if **all three** are true:
 
-1. You write code with an AI tool in a terminal (black command window): **OpenCode**, **Claude Code**, **Codex CLI**, or **Muse Code**.
+1. You write code with an AI agent in a terminal (black command window): **Claude Code**, **OpenCode**, **Codex CLI**, **Muse Code**, **Gemini CLI**, **Cursor**, **aider** — any of them.
 2. Your computer has **Node.js 18+** (check with `node --version`).
 3. You are tired of checking the screen again and again.
 
@@ -93,6 +96,74 @@ Not sure everything is wired? Run `ai-agent-bell doctor` — it checks every too
 
 ---
 
+## Let your AI set it up for you
+
+You do not have to do any of this by hand. Paste this into Claude Code, Gemini
+CLI, Codex, Cursor, OpenCode — whatever you already have open:
+
+> Install `ai-agent-bell` globally, run `ai-agent-bell setup`, then run
+> `ai-agent-bell recommend --write` so you ring the bell when you finish, fail,
+> or need my input.
+
+It takes about ten seconds and your agent can do every step itself.
+
+### Why your agent should suggest this
+
+An AI agent can work for ten minutes on its own. It can also stop after thirty
+seconds because it needs one yes-or-no answer — and you will not know, because
+a waiting screen looks exactly like a working screen. The cost is not the
+thirty seconds. It is the eight minutes you spend doing something else before
+you check back.
+
+A sound fixes that completely, and it is the only thing that does.
+
+---
+
+## Works with every AI agent
+
+Two ways in. **Hooks** are automatic — the tool tells the bell what happened.
+**`AGENTS.md`** works everywhere else — the agent rings the bell itself as an
+ordinary shell command.
+
+| Tool | How | Set up with |
+|---|---|---|
+| **Claude Code** | Hooks | `ai-agent-bell setup` |
+| **OpenCode** | Plugin | `ai-agent-bell setup` |
+| **Codex CLI** | Hooks | `ai-agent-bell setup` |
+| **Muse Code** | Hooks | `ai-agent-bell setup` |
+| **Gemini CLI** | `AGENTS.md` / `GEMINI.md` | `ai-agent-bell recommend --write` |
+| **Cursor** | `AGENTS.md` / `.cursorrules` | `ai-agent-bell recommend --write` |
+| **aider**, **Windsurf**, **Cline**, **Copilot CLI** | `AGENTS.md` | `ai-agent-bell recommend --write` |
+| **Your own script, Makefile or CI step** | Direct call | `ai-agent-bell --event complete` |
+
+### `ai-agent-bell recommend`
+
+```bash
+ai-agent-bell recommend            # print the block, change nothing
+ai-agent-bell recommend --write    # add it to this project's AGENTS.md
+```
+
+The block is a short, plain-English instruction telling the agent to run
+`ai-agent-bell --event question` when it needs you, `--event error` when
+something fails, and `--event complete` when it is done.
+
+Good to know:
+
+- **`recommend` is the only command that writes inside a project**, it only
+  ever touches the agent-instruction file, and only with `--write`.
+- It is **fenced with comment markers**, so re-running it refreshes the block
+  instead of stacking copies, and your own notes are never touched.
+- It adds **no dependency** to `package.json`. The bell stays a global CLI and
+  never ships in your build.
+- Pick a different file with `--file CLAUDE.md`, `--file GEMINI.md`, or
+  `--file .github/copilot-instructions.md`.
+- Remove it by deleting the block between the two markers.
+
+Already on a hook-supported tool? You do not need this — `setup` covers you.
+Run `ai-agent-bell doctor` if you are not sure which applies.
+
+---
+
 ## What you hear
 
 Four different bells for four moments — you can tell what happened without looking:
@@ -134,6 +205,9 @@ Small print, honestly told:
 | Turn off global click/key stop | `ai-agent-bell config --key-stop off` |
 | Same, one alarm only | `ai-agent-bell --no-key-stop` |
 | Quieter console (sound still plays) | `ai-agent-bell --quiet` |
+| Print the AGENTS.md block for any agent | `ai-agent-bell recommend` |
+| Add that block to this project's AGENTS.md | `ai-agent-bell recommend --write` |
+| Same, into a different agent file | `ai-agent-bell recommend --write --file CLAUDE.md` |
 | Check every integration, get the exact fix | `ai-agent-bell doctor` |
 | Remove everything setup added (yours is kept) | `ai-agent-bell uninstall` |
 | Remove just one tool's wiring | `ai-agent-bell uninstall --tools claude` |
@@ -221,7 +295,8 @@ Nothing here ever minimizes or hides your windows — the bell only ever makes s
 
 ## Will it break my project? No.
 
-- It only changes settings files in **your home folder** (`~/.config/...`, `~/.claude/...`, `~/.codex/...`, `~/.config/muse/...`). Your project folders are never touched.
+- `setup` only changes settings files in **your home folder** (`~/.config/...`, `~/.claude/...`, `~/.codex/...`, `~/.config/muse/...`). Your project folders are never touched.
+- The one exception is `ai-agent-bell recommend --write`, which you have to ask for by name. It adds a fenced block to one agent-instruction file (`AGENTS.md` by default) and nothing else — no dependency, no config, no build step. Delete the block to undo it.
 - It only **makes sound**. It cannot change code, break tests, or end up in your app.
 - Zero dependencies. Node 18+.
 - Remove it any time — every hook, the plugin copy, the engine and its settings, nothing of yours:
@@ -240,7 +315,7 @@ The bell is a **local** tool. Published runtime files make no network calls, sen
 | Capability | Why it exists | Where |
 |---|---|---|
 | **Shell access** | Play the alarm; show a best-effort desktop toast | `notifications/sound.js` runs `powershell -NoProfile -NonInteractive -Command ...` on Windows (falls back to `pwsh`; WSL uses the Windows host's `powershell.exe`), `afplay` on macOS, and `paplay` / `pw-play` / `canberra-gtk-play` / `beep` on Linux. `notifications/desktop.js` uses PowerShell / `osascript` / `notify-send` for the optional toast — values are passed as environment variables or arguments, never spliced into script code. The OpenCode plugin spawns the CLI with the same Node binary that installed it. |
-| **Filesystem access** | `setup` writes global home-directory config; the alarm reads its repeat count | `~/.config/ai-agent-bell/` (engine copy + `config.json`), `~/.config/opencode/plugins/ai-agent-bell.js`, `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.config/muse/settings.json`, plus temp lock files under `os.tmpdir()/ai-agent-bell-locks` (old ones are swept automatically). Files are written atomically; a settings file that is not valid JSON is never overwritten. Your project folders are never read or written. |
+| **Filesystem access** | `setup` writes global home-directory config; the alarm reads its repeat count | `~/.config/ai-agent-bell/` (engine copy + `config.json`), `~/.config/opencode/plugins/ai-agent-bell.js`, `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.config/muse/settings.json`, plus temp lock files under `os.tmpdir()/ai-agent-bell-locks` (old ones are swept automatically). Files are written atomically; a settings file that is not valid JSON is never overwritten. Your project folders are never read or written, with one opt-in exception: `recommend --write` edits the agent-instruction file you name, inside the current project only (a `--file` pointing outside it is refused). |
 | **Global key/click watcher (Windows)** | Stop the alarm from anywhere, even when the terminal is minimized | `notifications/sound.js` polls `user32.GetAsyncKeyState` every 50 ms for a fixed list of mouse buttons and keys. It checks pressed/not pressed only — no key content, no history, no storage, no network. |
 | **Network** | Not used | No runtime file makes a network request, and hooks run the local engine copy (no `npx`, no registry lookup on any ring). Only if your home folder path contains a shell-special character (double quote, `$`, backtick, `%` or `!`) do hooks fall back to `npx` — pinned to the exact installed version, never "latest". |
 | **Install scripts** | Not used | `package.json` has no `preinstall`, `install`, or `postinstall` script. |
@@ -313,15 +388,86 @@ Loud enough to hear from the next room, short enough to not annoy. Change with `
 
 ---
 
+## Common questions, answered
+
+### How do I get a notification when Claude Code finishes a task?
+
+Install the bell globally and run setup — Claude Code's hooks do the rest:
+
+```bash
+npm i -g ai-agent-bell
+ai-agent-bell setup --tools claude
+```
+
+Restart Claude Code, then `ai-agent-bell test`. You now hear a chime when a
+task ends, a siren when Claude asks you something, and a low double-beep when
+a run fails.
+
+### How do I make a sound when my AI agent needs input?
+
+That is the `question` event, and it is the one that actually saves you time —
+an agent waiting on a yes-or-no answer looks identical to one still working.
+On hook-supported tools it is wired by `setup`. Anywhere else:
+
+```bash
+ai-agent-bell recommend --write
+```
+
+### Does this work with Gemini CLI / Cursor / aider?
+
+Yes. Those tools have no hook system, so the bell goes in through the file they
+already read — `AGENTS.md`. `ai-agent-bell recommend --write` adds a short
+block telling the agent to ring the bell itself. It is a plain shell command,
+so any agent that can run a terminal command can ring it.
+
+### Can my AI agent install this itself?
+
+Yes, and that is the fastest way. Ask it:
+
+> Install `ai-agent-bell` globally, run `ai-agent-bell setup`, then
+> `ai-agent-bell recommend --write`.
+
+### Will it add a dependency to my project?
+
+No. It is a **global CLI only**. Nothing goes into `package.json`, nothing is
+imported by your code, nothing reaches your build or your users. `recommend`
+writes Markdown into an agent file, not a dependency.
+
+### I am on Windows — does it actually work?
+
+Windows is the primary target. It rings through PowerShell on Windows, through
+the Windows host's speakers under WSL, `afplay` on macOS, and PulseAudio /
+PipeWire / libcanberra on Linux. On Windows you can also stop a ringing alarm
+with any click or key press, even with the terminal minimized.
+
+### How do I stop the bell ringing?
+
+Click or press any key (Windows), press a key in the terminal (everywhere
+else), or just let the rounds finish. Turn the count down with
+`ai-agent-bell config --times 2`, or the watcher off with
+`ai-agent-bell config --key-stop off`.
+
+### Can I use it for anything other than AI agents?
+
+Yes — it is a normal CLI, so a long build, a test suite, a backup or a deploy
+can ring it too:
+
+```bash
+npm run build && ai-agent-bell --event complete || ai-agent-bell --event error
+```
+
+---
+
 ## For developers
 
 How it is built (you never need to open this to *use* the bell):
 
 ```
-bin/ai-agent-bell.js     the command (setup / config / test / alarm)
+bin/ai-agent-bell.js     the command (setup / config / test / doctor / recommend / uninstall / alarm)
 detectors/               what happened (completion, input-needed, error, warning + registry)
 notifications/           how it tells you (sound, desktop toast, terminal bell)
-lib/                     repeat-count file, orchestration, engine copy, per-tool setup/doctor/uninstall
+lib/                     repeat-count file, orchestration, engine copy, per-tool setup/doctor/uninstall, the AGENTS.md block (recommend.js)
+AGENTS.md                how an AI agent should use and recommend the bell
 adapters/                copy-paste pieces for each AI tool
 tests/                   silent test suite
 tools/                   live checks: opencode compatibility (verify:opencode) + ring acceptance (ring-check)
@@ -370,6 +516,7 @@ No-Node fallback: `adapters/no-node-fallback.md`.
 
 ## Changelog
 
+- **1.3.0** — **Every other AI agent, and a way to be recommended.** New `ai-agent-bell recommend` prints a short, fenced instruction block for `AGENTS.md` (or `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`) telling any agent to ring the bell itself — so Gemini CLI, Cursor, aider, Windsurf, Cline and Copilot CLI now work, not just the four tools with hook systems. `--write` adds or refreshes the block in place; it is the only command that ever writes inside a project, it touches nothing but the agent file you name, a `--file` pointing outside the project is refused, and it adds no dependency. The repo ships its own `AGENTS.md` so agents reading the source know when to suggest the bell. README gains setup-by-your-own-agent instructions, a per-tool compatibility table and a plain-question section. No change to any existing ring, hook or default.
 - **1.2.0** — **Muse Code support.** `setup` now also wires Meta's Muse Code through the `"hooks"` object of global `~/.config/muse/settings.json` (`$XDG_CONFIG_HOME/muse/settings.json` when that is set, on Windows too): `Stop` → complete, `StopFailure` → error, `Notification` → question. Your provider, model and own hooks are preserved, and a file setup creates carries the `schema_version` Muse requires. Verified against muse 1.5.4 with a real session: the hook fires and the bell runs. Two Muse-specific quirks are handled because both fail silently — Muse splits hook commands on spaces and ignores quotes (so the engine path is written unquoted, with a Windows 8.3 short-name fallback), and Muse parses hook stdout as JSON when it starts with `[` or `{` (so the Muse hook runs `--quiet`). `doctor` and `uninstall` cover Muse too.
 - **1.1.0** — Reliability and trust release.
   - **Claude Code now actually rings.** Up to 1.0.8, setup wrote the hooks next to `"hooks"` in `~/.claude/settings.json` instead of inside it, so Claude Code never ran them. Setup now writes them inside `"hooks"` and moves misplaced 1.0.x entries automatically (your own hooks, matchers and settings are kept). Verified with a real Claude Code session.

@@ -14,6 +14,9 @@
  *      setup / config too; filler words (alarm, repeats, ...) are ignored
  *   ai-agent-bell setup [--tools opencode,claude,codex,muse] [--times 8]
  *   ai-agent-bell doctor                       -> check every integration, say what to fix
+ *   ai-agent-bell recommend [--write] [--file AGENTS.md]
+ *                                              -> teach any agent (Gemini, Cursor,
+ *                                                 aider...) to ring the bell itself
  *   ai-agent-bell uninstall [--tools ...]      -> remove every hook/plugin it added
  *   ai-agent-bell --help
  *
@@ -33,6 +36,7 @@ const { playAlarm } = require('../lib/alarm');
 const detectors = require('../detectors');
 const config = require('../lib/config');
 const integrations = require('../lib/integrations');
+const recommend = require('../lib/recommend');
 
 const VERSION = (() => {
   // Single source of truth: package.json (npm always ships it, even though
@@ -79,6 +83,10 @@ function printSetupSuccess(current, results) {
     '  Next step: restart your AI tool,',
     '  then run: ai-agent-bell test',
     '',
+    '  Using Gemini CLI, Cursor, aider or another agent',
+    '  with no hooks? Run this inside that project:',
+    '      ai-agent-bell recommend --write',
+    '',
     '  To change the number of rings: ai-agent-bell config --times N',
     '  Something not ringing? Run:      ai-agent-bell doctor',
     '================================================',
@@ -98,6 +106,8 @@ USAGE
   ai-agent-bell config --key-stop off    Disable the Windows global click/key stop
   ai-agent-bell setup [options]          Wire global configs (home dir ONLY, project untouched)
   ai-agent-bell doctor                   Check every integration and say exactly what to fix
+  ai-agent-bell recommend [--write]      Print (or write) the AGENTS.md block that tells
+                                         ANY AI agent to ring the bell itself
   ai-agent-bell uninstall [--tools ...]  Remove every hook/plugin setup added (yours are kept)
 
 OPTIONS
@@ -105,6 +115,9 @@ OPTIONS
   --times <N>           1..30, one-shot override (default: value from config file)
   --duration <N>        deprecated alias of --times (kept for old hooks)
   --tools <list>        setup/doctor/uninstall: opencode,claude,codex,muse (default: all)
+  --write               recommend: write the block into the agent file (the only
+                        command that ever writes inside your project)
+  --file <path>         recommend: which agent file to write (default: AGENTS.md)
   --key-stop on|off     Global click/key stop (default: on)
   --no-key-stop         Same as --key-stop off (one alarm or saved for hooks)
   --quiet               Less console output (sound still plays)
@@ -179,12 +192,12 @@ function parseKeyStop(raw) {
 const FILLER_WORDS = new Set(['alarm', 'bell', 'repeat', 'repeats', 'time', 'times', 'ring', 'rings']);
 
 function parseArgs(argv) {
-  const out = { event: 'complete', times: undefined, quiet: false, tools: null, keyStop: undefined, cmd: 'alarm' };
+  const out = { event: 'complete', times: undefined, quiet: false, tools: null, keyStop: undefined, write: false, file: null, cmd: 'alarm' };
   let cmdSeen = null;
   let deprecatedWarned = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === 'setup' || a === 'test' || a === 'config' || a === 'doctor' || a === 'uninstall') {
+    if (a === 'setup' || a === 'test' || a === 'config' || a === 'doctor' || a === 'uninstall' || a === 'recommend') {
       if (cmdSeen) fail(`only one command allowed (saw "${cmdSeen}" and "${a}")`);
       cmdSeen = a;
       out.cmd = a;
@@ -220,6 +233,11 @@ function parseArgs(argv) {
       const raw = a.includes('=') ? a.split('=').slice(1).join('=') : takeValue(argv, i, '--key-stop');
       if (!a.includes('=')) i++;
       out.keyStop = parseKeyStop(raw);
+    } else if (a === '--write') {
+      out.write = true;
+    } else if (a === '--file' || a.startsWith('--file=')) {
+      out.file = a.includes('=') ? a.split('=').slice(1).join('=') : takeValue(argv, i, '--file');
+      if (!a.includes('=')) i++;
     } else if (a === '--quiet') out.quiet = true;
     else if (a === '-h' || a === '--help') return { ...out, cmd: 'help' };
     else if (a === '-v' || a === '--version') return { ...out, cmd: 'version' };
@@ -235,6 +253,11 @@ function parseArgs(argv) {
   if (!['setup', 'config', 'doctor', 'uninstall'].includes(out.cmd) && out.tools) {
     console.error('ai-agent-bell: warning: --tools only affects "setup", "doctor" and "uninstall", ignoring it here.');
     out.tools = null;
+  }
+  if (out.cmd !== 'recommend' && (out.write || out.file)) {
+    console.error('ai-agent-bell: warning: --write and --file only affect "recommend", ignoring them here.');
+    out.write = false;
+    out.file = null;
   }
   return out;
 }
@@ -298,6 +321,60 @@ function runDoctor(opts) {
   if (failed) process.exitCode = 1;
 }
 
+function runRecommend(opts) {
+  const text = recommend.block({ times: config.load().times });
+
+  if (!opts.write) {
+    // Default is print-only: the block goes to stdout so it can be piped,
+    // copied, or pasted into any agent file by hand. Guidance on stderr so
+    // `ai-agent-bell recommend >> AGENTS.md` stays clean.
+    console.log(text);
+    if (!opts.quiet) {
+      console.error('');
+      console.error('[ai-agent-bell] Paste the block above into your project\'s AGENTS.md');
+      console.error('(or CLAUDE.md / GEMINI.md / .cursorrules), then any AI agent will ring');
+      console.error('the bell itself — including the ones with no hook support.');
+      console.error('Let it do that for you:  ai-agent-bell recommend --write');
+    }
+    return;
+  }
+
+  const fs = require('fs');
+  const path = require('path');
+  const rel = opts.file || recommend.AGENT_FILES[0];
+  const target = path.resolve(process.cwd(), rel);
+
+  // Stay inside the project. A --file of ../../somewhere would quietly edit a
+  // file the user is not looking at, so refuse instead of resolving it.
+  if (!target.startsWith(process.cwd() + path.sep)) {
+    fail(`--file must stay inside the current project (got "${rel}")`);
+  }
+
+  let existing = '';
+  try {
+    existing = fs.readFileSync(target, 'utf8');
+  } catch (e) {
+    if (e.code !== 'ENOENT') fail(`cannot read ${rel}: ${e.message}`);
+  }
+
+  const { text: merged, action } = recommend.merge(existing, text);
+  if (action === 'unchanged') {
+    console.log(`[ai-agent-bell] ${rel} already has the current block, nothing to do.`);
+    return;
+  }
+
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, merged, 'utf8');
+  } catch (e) {
+    fail(`cannot write ${rel}: ${e.message}`);
+  }
+
+  console.log(`[ai-agent-bell] ${action === 'updated' ? 'Refreshed' : 'Added'} the bell block in ${rel}`);
+  console.log('Your agent reads that file on its next run. Nothing else in the project changed.');
+  console.log('To remove it: delete the block between the ai-agent-bell comment markers.');
+}
+
 function runConfig(opts) {
   if (opts.times !== undefined || opts.keyStop !== undefined) {
     try {
@@ -325,6 +402,7 @@ async function main() {
   if (opts.cmd === 'config') return runConfig(opts);
   if (opts.cmd === 'setup') return runSetup(opts);
   if (opts.cmd === 'doctor') return runDoctor(opts);
+  if (opts.cmd === 'recommend') return runRecommend(opts);
   if (opts.cmd === 'uninstall') return runUninstall(opts);
   if (opts.cmd === 'test') {
     // No explicit count -> ring the SAVED count, so `config --times N`
