@@ -43,10 +43,8 @@ jobs:
       - name: Run the silent test suite
         run: npm test
 
-      # Add a repository secret named NPM_TOKEN (granular token with publish
-      # access). Preferred: configure npm trusted publishing for this repo and
-      # remove NODE_AUTH_TOKEN — the OIDC id-token permission above is enough.
+      # No token: this package uses npm trusted publishing (OIDC). npm trusts
+      # this repo + workflow, so the id-token permission above is the whole
+      # credential. Nothing to rotate, nothing to leak.
       - name: Stage the tarball (2FA approval still happens on npmjs.com)
         run: npm stage publish --provenance --access public --tag "${{ inputs.dist_tag }}"
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
