@@ -32,6 +32,9 @@ function run(args, env = {}) {
   if (homeOverride) {
     fullEnv.USERPROFILE = homeOverride;
     fullEnv.HOME = homeOverride;
+    // Muse reads $XDG_CONFIG_HOME/muse/settings.json, so pin it to the fake
+    // home: a real XDG_CONFIG_HOME in the environment must never be touched.
+    fullEnv.XDG_CONFIG_HOME = path.join(homeOverride, '.config');
   }
   return spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: fullEnv });
 }
@@ -205,6 +208,13 @@ async function main() {
   check('claude Stop -> complete', detectors.forToolEvent('claude', 'Stop')?.id === 'complete');
   check('claude Notification -> question', detectors.forToolEvent('claude', 'Notification')?.id === 'question');
   check('codex Stop -> complete', detectors.forToolEvent('codex', 'Stop')?.id === 'complete');
+  check('muse Stop -> complete', detectors.forToolEvent('muse', 'Stop')?.id === 'complete');
+  check('muse StopFailure -> error', detectors.forToolEvent('muse', 'StopFailure')?.id === 'error');
+  check('muse Notification -> question', detectors.forToolEvent('muse', 'Notification')?.id === 'question');
+  check(
+    'muse PermissionRequest stays silent (Notification already covers approvals)',
+    detectors.forToolEvent('muse', 'PermissionRequest') === null
+  );
   check('codex approval -> question', detectors.forToolEvent('codex', 'PermissionRequest')?.id === 'question');
   check('unknown tool event -> null', detectors.forToolEvent('opencode', 'nope') === null);
   check('empty type -> null', detectors.forToolEvent('opencode', '') === null);
@@ -436,6 +446,11 @@ async function main() {
     );
     fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
     fs.writeFileSync(path.join(fakeHome, '.codex', 'config.toml'), 'model = "x"\n');
+    fs.mkdirSync(path.join(fakeHome, '.config', 'muse'), { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeHome, '.config', 'muse', 'settings.json'),
+      '{"schema_version": 1, "provider": "meta", "model": "muse-spark-1.3", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint"}]}]}}'
+    );
 
     // FORCE_COLOR=0 keeps this check deterministic even when CI exports color
     // settings to child processes; the next run tests the green path.
@@ -453,6 +468,7 @@ async function main() {
       r1.stdout.includes('- OpenCode: alarm plugin') &&
         r1.stdout.includes('- Claude Code: alarm settings') &&
         r1.stdout.includes('- Codex: alarm settings') &&
+        r1.stdout.includes('- Muse Code: alarm settings') &&
         !r1.stdout.includes('opencode: OpenCode:')
     );
     check('setup stays plain when piped (no ANSI codes)', !r1.stdout.includes('\x1b['));
@@ -789,6 +805,100 @@ async function main() {
       !fs.existsSync(path.join(fakeHome, '.config', 'opencode', 'plugins', 'ai-agent-bell.js')) &&
         !fs.existsSync(path.join(fakeHome, '.config', 'ai-agent-bell'))
     );
+    // --- C2. Muse Code ---
+    // Muse accepts the Claude/Codex hook shape, but with two hard rules this
+    // package learned the hard way against muse 1.5.4:
+    //   1. the command is split on whitespace and quotes are NOT honoured, so
+    //      a quoted path reaches node with the quotes still attached;
+    //   2. stdout that starts with JSON punctuation is parsed as hook output,
+    //      so the "[ai-agent-bell] ..." status line must be suppressed.
+    // Both are regression-guarded here: they fail silently in real use.
+    const museFile = path.join(fakeHome, '.config', 'muse', 'settings.json');
+    fs.writeFileSync(
+      museFile,
+      '{"schema_version": 1, "provider": "meta", "model": "muse-spark-1.3", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "lint"}]}]}}'
+    );
+    const museSetup = run(['setup', '--tools', 'muse'], { USERPROFILE: fakeHome });
+    const museCfg = JSON.parse(fs.readFileSync(museFile, 'utf8'));
+    const museOurs = (event) =>
+      (museCfg.hooks[event] || [])
+        .flatMap((g) => (g && Array.isArray(g.hooks) ? g.hooks : []))
+        .filter((h) => h && typeof h.command === 'string' && h.command.includes('ai-agent-bell'));
+    check('muse setup exits 0', museSetup.status === 0);
+    check(
+      'muse setup wires Stop/StopFailure/Notification',
+      museOurs('Stop').length === 1 && museOurs('StopFailure').length === 1 && museOurs('Notification').length === 1
+    );
+    check(
+      'muse hooks carry the alarm kind, not the event name',
+      museOurs('Stop')[0].command.includes('--event complete') &&
+        museOurs('StopFailure')[0].command.includes('--event error') &&
+        museOurs('Notification')[0].command.includes('--event question')
+    );
+    check(
+      'muse hook path is UNQUOTED (muse ignores quotes and would never run it)',
+      [...museOurs('Stop'), ...museOurs('StopFailure'), ...museOurs('Notification')].every(
+        (h) => /^node \S+ --event \w+ --quiet$/.test(h.command) && !h.command.includes('"')
+      )
+    );
+    check(
+      'muse hook is --quiet (stdout starting "[" is parsed as hook JSON)',
+      museOurs('Stop')[0].command.endsWith('--quiet')
+    );
+    check(
+      'muse hook timeout is in seconds, like the foreign shape',
+      museOurs('Stop')[0].timeout === require('../lib/integrations').HOOK_TIMEOUT_S
+    );
+    check(
+      'muse setup keeps schema_version, provider, model and the user hook',
+      museCfg.schema_version === 1 &&
+        museCfg.provider === 'meta' &&
+        museCfg.model === 'muse-spark-1.3' &&
+        museCfg.hooks.Stop.some((g) => g.hooks.some((h) => h.command === 'lint'))
+    );
+    check(
+      'muse Notification carries no matcher (an unverified one drops every ring)',
+      museCfg.hooks.Notification.every((g) => g.matcher === undefined)
+    );
+    const museAgain = run(['setup', '--tools', 'muse'], { USERPROFILE: fakeHome });
+    const museCfg2 = JSON.parse(fs.readFileSync(museFile, 'utf8'));
+    check(
+      'muse setup is idempotent (no duplicate hooks)',
+      museAgain.status === 0 &&
+        museAgain.stdout.includes('already set up in') &&
+        museCfg2.hooks.Stop.flatMap((g) => g.hooks).filter((h) => h.command.includes('ai-agent-bell')).length === 1
+    );
+    const museDoctor = run(['doctor', '--tools', 'muse'], { USERPROFILE: fakeHome });
+    check('muse doctor reports hooks active', museDoctor.stdout.includes('Muse Code: hooks active'));
+    const museUn = run(['uninstall', '--tools', 'muse'], { USERPROFILE: fakeHome });
+    const museCfg3 = JSON.parse(fs.readFileSync(museFile, 'utf8'));
+    check(
+      'muse uninstall removes ours and keeps the user\'s file intact',
+      museUn.status === 0 &&
+        !JSON.stringify(museCfg3).includes('ai-agent-bell') &&
+        museCfg3.schema_version === 1 &&
+        museCfg3.provider === 'meta' &&
+        museCfg3.hooks.Stop.some((g) => g.hooks.some((h) => h.command === 'lint'))
+    );
+    // A missing settings.json must be created WITH schema_version: without it
+    // Muse rejects the whole file and no hook can ever ring.
+    fs.rmSync(museFile, { force: true });
+    run(['setup', '--tools', 'muse'], { USERPROFILE: fakeHome });
+    const museFresh = JSON.parse(fs.readFileSync(museFile, 'utf8'));
+    check('muse setup creates settings.json with schema_version', museFresh.schema_version === 1);
+    check(
+      'muse settings.json is written without a BOM (muse refuses one)',
+      fs.readFileSync(museFile)[0] !== 0xef
+    );
+    const museSkipped = run(['doctor', '--tools', 'muse'], {
+      USERPROFILE: path.join(fakeHome, 'no-muse-here'),
+    });
+    check(
+      'muse doctor skips a machine without Muse',
+      museSkipped.stdout.includes('Muse Code: not found on this machine')
+    );
+    run(['uninstall', '--tools', 'muse'], { USERPROFILE: fakeHome });
+
     const un2 = run(['uninstall'], { USERPROFILE: fakeHome });
     check('uninstall twice is harmless', un2.status === 0 && un2.stdout.includes('nothing to remove'));
     // Re-setup for the adapter section below.

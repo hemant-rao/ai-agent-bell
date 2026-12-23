@@ -1,7 +1,7 @@
 {
   "name": "ai-agent-bell",
-  "version": "1.1.0",
-  "description": "AI Agent Bell: a loud alarm when your AI coding agent finishes, fails, or needs your input. Works with OpenCode, Claude Code, Codex CLI and any terminal tool on Windows, macOS, Linux and WSL. Global-only: zero project impact, never ships in your build. Local-only: no network, no usage tracking, zero dependencies.",
+  "version": "1.2.0",
+  "description": "AI Agent Bell: a loud alarm when your AI coding agent finishes, fails, or needs your input. Works with OpenCode, Claude Code, Codex CLI, Muse Code and any terminal tool on Windows, macOS, Linux and WSL. Global-only: zero project impact, never ships in your build. Local-only: no network, no usage tracking, zero dependencies.",
   "license": "MIT",
   "author": "Hemant Rao",
   "repository": {
@@ -26,6 +26,8 @@
     "opencode",
     "claude-code",
     "codex",
+    "muse",
+    "muse-code",
     "ai",
     "alarm",
     "notification",

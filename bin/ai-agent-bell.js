@@ -12,7 +12,7 @@
  *   ai-agent-bell config --times 8             -> ring 8 times from now on
  *   ai-agent-bell 5  (= --times 5)             -> friendly shortcut, works after
  *      setup / config too; filler words (alarm, repeats, ...) are ignored
- *   ai-agent-bell setup [--tools opencode,claude,codex] [--times 8]
+ *   ai-agent-bell setup [--tools opencode,claude,codex,muse] [--times 8]
  *   ai-agent-bell doctor                       -> check every integration, say what to fix
  *   ai-agent-bell uninstall [--tools ...]      -> remove every hook/plugin it added
  *   ai-agent-bell --help
@@ -23,7 +23,8 @@
  * `setup --times N`) changes every tool at once — no re-setup needed.
  *
  * Design rule: `setup` touches ONLY home-directory configs
- * (~/.config/opencode, ~/.config/ai-agent-bell, ~/.claude, ~/.codex).
+ * (~/.config/opencode, ~/.config/ai-agent-bell, ~/.claude, ~/.codex,
+ * ~/.config/muse).
  * It NEVER writes into the current project, NEVER adds a dependency,
  * NEVER affects any build. The per-tool wiring lives in lib/integrations.js.
  */
@@ -103,7 +104,7 @@ OPTIONS
   --event <name>        complete | question | warning | error   (default: complete)
   --times <N>           1..30, one-shot override (default: value from config file)
   --duration <N>        deprecated alias of --times (kept for old hooks)
-  --tools <list>        setup/doctor/uninstall: opencode,claude,codex (default: all)
+  --tools <list>        setup/doctor/uninstall: opencode,claude,codex,muse (default: all)
   --key-stop on|off     Global click/key stop (default: on)
   --no-key-stop         Same as --key-stop off (one alarm or saved for hooks)
   --quiet               Less console output (sound still plays)
@@ -140,6 +141,7 @@ ZERO PROJECT IMPACT
                      ~/.config/opencode/plugins/ai-agent-bell.js
                      ~/.claude/settings.json      (global hooks only)
                      ~/.codex/config.toml         (one marked block only)
+                     ~/.config/muse/settings.json (hooks block only)
   It never creates files in your project and never changes your build.
   Hooks run the local engine with node: no npx, no network on any ring.
 `);

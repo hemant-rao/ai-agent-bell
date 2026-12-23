@@ -10,7 +10,7 @@
 
 Give your AI a long task. Go make tea. The bell calls you back. That is the whole idea.
 
-Works with **OpenCode**, **Claude Code**, **Codex CLI**, and any terminal tool — on **Windows, macOS, Linux and WSL**. Global-only install: zero project impact, never ships in your build, zero dependencies.
+Works with **OpenCode**, **Claude Code**, **Codex CLI**, **Muse Code**, and any terminal tool — on **Windows, macOS, Linux and WSL**. Global-only install: zero project impact, never ships in your build, zero dependencies.
 
 **Safety & trust:** runs locally with zero dependencies — no network calls, no usage tracking, no install scripts, and it never reads or writes your project. See [Permissions & security](#permissions--security) and [SECURITY.md](./SECURITY.md).
 
@@ -41,7 +41,7 @@ Works with **OpenCode**, **Claude Code**, **Codex CLI**, and any terminal tool �
 
 Yes, if **all three** are true:
 
-1. You write code with an AI tool in a terminal (black command window): **OpenCode**, **Claude Code**, or **Codex CLI**.
+1. You write code with an AI tool in a terminal (black command window): **OpenCode**, **Claude Code**, **Codex CLI**, or **Muse Code**.
 2. Your computer has **Node.js 18+** (check with `node --version`).
 3. You are tired of checking the screen again and again.
 
@@ -70,7 +70,7 @@ ai-agent-bell setup
 Pick only some tools if you want:
 
 ```bash
-ai-agent-bell setup --tools opencode,claude,codex
+ai-agent-bell setup --tools opencode,claude,codex,muse
 ```
 
 This only touches settings files in your **home folder**. It never touches your projects.
@@ -79,7 +79,7 @@ When setup finishes in a terminal, you will see a green **AI AGENT BELL** banner
 
 **Step 3 — Restart your AI tool and test:**
 
-Close OpenCode / Claude Code / Codex completely, open it again, then run:
+Close OpenCode / Claude Code / Codex / Muse completely, open it again, then run:
 
 ```bash
 ai-agent-bell test
@@ -195,12 +195,14 @@ First it copies the bell's small runtime (no dependencies) to `~/.config/ai-agen
 | **OpenCode** | `~/.config/opencode/plugins/ai-agent-bell.js` (fresh copy, baked CLI + node paths; 2.x default-definition shape, still compatible with 1.18.29+) | `session.execution.succeeded` → complete · `session.execution.failed` → error (2.x — 1.18.x used `session.idle` / idle-only `session.status` → complete · `session.error` → error) · `permission.asked` / `form.created` → question (2.x) · `permission.updated` / `question.asked` / question-tool → question (1.x) |
 | **Claude Code** | the `"hooks"` object of global `~/.claude/settings.json` (merged in place; your own hooks, matchers and settings are preserved) | `Stop` → complete · `StopFailure` → error · `Notification` → question (matcher restricted to actionable types only: `permission_prompt\|idle_prompt\|elicitation_dialog\|elicitation_url_dialog\|agent_needs_input`) |
 | **Codex CLI** | one marked block in global `~/.codex/config.toml` (appended once, refreshed in place; line endings kept) | `[[hooks.Stop]]` → complete · `[[hooks.PermissionRequest]]` → question. Never a top-level `notify` key (that would risk a duplicate-TOML-key parse error). |
+| **Muse Code** | the `"hooks"` object of global `~/.config/muse/settings.json` — or `$XDG_CONFIG_HOME/muse/settings.json`, on Windows too (merged in place; your provider, model and own hooks are preserved) | `Stop` → complete · `StopFailure` → error · `Notification` → question. No matcher on `Notification`: Muse already fires it only when the agent needs your approval. |
 
 Notes worth knowing:
 
 - **Engine and OpenCode plugin are copies.** Updating the npm package never refreshes them — re-run `ai-agent-bell setup` after every update, then restart the AI tool (plugins load at startup). `ai-agent-bell doctor` tells you when the copy is older than the installed package.
 - **Upgrading from 1.0.x fixes Claude Code.** Versions up to 1.0.8 wrote the Claude hooks next to `"hooks"` instead of inside it, where Claude Code never reads them — so Claude Code never rang. Running `setup` once moves them to the right place (your other settings are untouched).
 - **No double ringing.** Setup removes its own pre-release copy (`ai-task-alarm.js`) and rebrands old hook commands (`ai-task-alarm` / `ai-alarm` → `ai-agent-bell`) in place. It warns about foreign DIY files using `-WindowStyle Hidden` (that flag minimizes your terminal) but never deletes files it did not create.
+- **Muse Code has two quirks the bell works around.** Muse splits a hook command on spaces and ignores quotes, so the bell writes the engine path **unquoted** (and falls back to the Windows 8.3 short name when your account name contains a space; if there is none, it skips Muse with a clear message instead of writing a hook that could never fire). Muse also parses a hook's stdout as JSON when it starts with `[` or `{`, so the Muse hook runs with `--quiet` — otherwise Muse marks every ring a failed hook. Muse loads hooks at session start, so start a new session after `setup`.
 - **Never in a project.** Manual wiring (instead of `setup`): copy `adapters/claude-settings-snippet.json` into global `~/.claude/settings.json`, append `adapters/codex-config-snippet.toml` to global `~/.codex/config.toml`, or add `"plugins": ["ai-agent-bell"]` to global opencode config (V2; older 1.x used the `"plugin"` key). Never put these inside a project folder.
 
 ---
@@ -219,7 +221,7 @@ Nothing here ever minimizes or hides your windows — the bell only ever makes s
 
 ## Will it break my project? No.
 
-- It only changes settings files in **your home folder** (`~/.config/...`, `~/.claude/...`, `~/.codex/...`). Your project folders are never touched.
+- It only changes settings files in **your home folder** (`~/.config/...`, `~/.claude/...`, `~/.codex/...`, `~/.config/muse/...`). Your project folders are never touched.
 - It only **makes sound**. It cannot change code, break tests, or end up in your app.
 - Zero dependencies. Node 18+.
 - Remove it any time — every hook, the plugin copy, the engine and its settings, nothing of yours:
@@ -238,7 +240,7 @@ The bell is a **local** tool. Published runtime files make no network calls, sen
 | Capability | Why it exists | Where |
 |---|---|---|
 | **Shell access** | Play the alarm; show a best-effort desktop toast | `notifications/sound.js` runs `powershell -NoProfile -NonInteractive -Command ...` on Windows (falls back to `pwsh`; WSL uses the Windows host's `powershell.exe`), `afplay` on macOS, and `paplay` / `pw-play` / `canberra-gtk-play` / `beep` on Linux. `notifications/desktop.js` uses PowerShell / `osascript` / `notify-send` for the optional toast — values are passed as environment variables or arguments, never spliced into script code. The OpenCode plugin spawns the CLI with the same Node binary that installed it. |
-| **Filesystem access** | `setup` writes global home-directory config; the alarm reads its repeat count | `~/.config/ai-agent-bell/` (engine copy + `config.json`), `~/.config/opencode/plugins/ai-agent-bell.js`, `~/.claude/settings.json`, `~/.codex/config.toml`, plus temp lock files under `os.tmpdir()/ai-agent-bell-locks` (old ones are swept automatically). Files are written atomically; a settings file that is not valid JSON is never overwritten. Your project folders are never read or written. |
+| **Filesystem access** | `setup` writes global home-directory config; the alarm reads its repeat count | `~/.config/ai-agent-bell/` (engine copy + `config.json`), `~/.config/opencode/plugins/ai-agent-bell.js`, `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.config/muse/settings.json`, plus temp lock files under `os.tmpdir()/ai-agent-bell-locks` (old ones are swept automatically). Files are written atomically; a settings file that is not valid JSON is never overwritten. Your project folders are never read or written. |
 | **Global key/click watcher (Windows)** | Stop the alarm from anywhere, even when the terminal is minimized | `notifications/sound.js` polls `user32.GetAsyncKeyState` every 50 ms for a fixed list of mouse buttons and keys. It checks pressed/not pressed only — no key content, no history, no storage, no network. |
 | **Network** | Not used | No runtime file makes a network request, and hooks run the local engine copy (no `npx`, no registry lookup on any ring). Only if your home folder path contains a shell-special character (double quote, `$`, backtick, `%` or `!`) do hooks fall back to `npx` — pinned to the exact installed version, never "latest". |
 | **Install scripts** | Not used | `package.json` has no `preinstall`, `install`, or `postinstall` script. |
@@ -279,7 +281,7 @@ Security reports: see [SECURITY.md](./SECURITY.md). Please do not open a public 
 | I work on a remote machine (SSH) | Sound plays **where the AI runs** — on the remote machine, not your laptop. For remote work, use a phone/push notifier instead. |
 | My machine has no Node.js | See `adapters/no-node-fallback.md` — plain system commands that ring without this package. |
 
-Still stuck? Open an issue on GitHub with: your tool (OpenCode/Claude/Codex + version), `ai-agent-bell --version` output, and what `ai-agent-bell test` does.
+Still stuck? Open an issue on GitHub with: your tool (OpenCode/Claude/Codex/Muse + version), `ai-agent-bell --version` output, and what `ai-agent-bell test` does.
 
 ---
 
@@ -368,6 +370,7 @@ No-Node fallback: `adapters/no-node-fallback.md`.
 
 ## Changelog
 
+- **1.2.0** — **Muse Code support.** `setup` now also wires Meta's Muse Code through the `"hooks"` object of global `~/.config/muse/settings.json` (`$XDG_CONFIG_HOME/muse/settings.json` when that is set, on Windows too): `Stop` → complete, `StopFailure` → error, `Notification` → question. Your provider, model and own hooks are preserved, and a file setup creates carries the `schema_version` Muse requires. Verified against muse 1.5.4 with a real session: the hook fires and the bell runs. Two Muse-specific quirks are handled because both fail silently — Muse splits hook commands on spaces and ignores quotes (so the engine path is written unquoted, with a Windows 8.3 short-name fallback), and Muse parses hook stdout as JSON when it starts with `[` or `{` (so the Muse hook runs `--quiet`). `doctor` and `uninstall` cover Muse too.
 - **1.1.0** — Reliability and trust release.
   - **Claude Code now actually rings.** Up to 1.0.8, setup wrote the hooks next to `"hooks"` in `~/.claude/settings.json` instead of inside it, so Claude Code never ran them. Setup now writes them inside `"hooks"` and moves misplaced 1.0.x entries automatically (your own hooks, matchers and settings are kept). Verified with a real Claude Code session.
   - **No network on any ring.** Hooks no longer call `npx -y ai-agent-bell` (an unpinned registry lookup on every turn). Setup copies the engine to `~/.config/ai-agent-bell/engine/` and hooks run it with `node`. `npx ai-agent-bell setup` therefore works without a global install, and the OpenCode plugin no longer breaks when the npx cache is cleaned.

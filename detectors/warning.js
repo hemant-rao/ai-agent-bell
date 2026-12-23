@@ -19,5 +19,6 @@ module.exports = {
     opencode: [],
     claude: [],
     codex: [],
+    muse: [],
   },
 };

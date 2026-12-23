@@ -21,7 +21,7 @@ function byId(id) {
 
 /**
  * Resolve which detector owns a native tool event.
- * @param {'opencode'|'claude'|'codex'} tool
+ * @param {'opencode'|'claude'|'codex'|'muse'} tool
  * @param {string|object} typeOrEvent native event name (e.g. 'session.idle')
  *   or the full event object ({ type, data }) — 2.x events carry the payload
  *   on .data, 1.x on .properties; both are accepted.

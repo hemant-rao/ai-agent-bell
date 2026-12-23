@@ -22,5 +22,7 @@ module.exports = {
     opencode: ['session.execution.succeeded', 'session.idle', 'session.status'],
     claude: ['Stop'],
     codex: ['Stop'],
+    // Muse Code fires Stop when a turn ends (verified against muse 1.5.4).
+    muse: ['Stop'],
   },
 };

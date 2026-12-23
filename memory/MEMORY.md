@@ -250,6 +250,13 @@ index.mjs                opencode npm-plugin entry (fire-and-forget, quiet, keyS
    - Codex → global `~/.codex/config.toml`: `[[hooks.Stop]]`→complete,
      `[[hooks.PermissionRequest]]`→question. NEVER a top-level `notify` key
      (duplicate-TOML-key risk). Migrates our own old `notify` line.
+   - Muse Code → global `~/.config/muse/settings.json` (or
+     `$XDG_CONFIG_HOME/muse/settings.json`, on Windows TOO — not `%APPDATA%`,
+     not `~/.muse`): `Stop`→complete, `StopFailure`→error,
+     `Notification`→question, NO matcher. Muse accepts the Claude/Codex
+     ("foreign") hook shape in its user settings and its stdin payload is
+     Claude-compatible (`hook_event_name`, `session_id`, `cwd`, ...).
+     See "Muse Code gotchas" below — three of them fail SILENTLY.
    - Pre-release brand migration (`ai-task-alarm`/`ai-alarm` → `ai-agent-bell`)
      is built into setup for all three tools (markers, commands, matchers).
 5. **Setup never destroys user data**: unparseable claude JSON → reported,
@@ -258,6 +265,55 @@ index.mjs                opencode npm-plugin entry (fire-and-forget, quiet, keyS
    everything idempotent (re-runs write nothing); unknown `--tools`/args →
    exit 2 with message. `uninstall` removes only our entries/block/plugin
    (and with no --tools also the engine + config dir).
+
+## Muse Code gotchas (verified against muse 1.5.4 on 2026-12-23, NOT guessed)
+
+Meta's published docs (dev.meta.ai/docs/muse-code/extending + /configuration)
+give the event list and the settings path but NOT the hook schema, so all of
+this came from the installed binary: `muse schema generate-json-schema`,
+string-mining `muse-bin-1.5.4-*.exe`, and real sessions driven over MSP
+(`muse serve` + `initialize` → `initialized` → `session/start` →
+`hook/list` → `turn/start`). Probe scripts and transcript of this work are in
+the session scratchpad only; the facts that matter are here.
+
+1. **Quotes are NOT honoured.** Muse splits a hook command on whitespace, so
+   `node "C:/path/x.js"` reaches node with the quote characters still in the
+   argument (`Cannot find module '...\"C:\\...\"'`). The engine path must be
+   written BARE. `engine.museHookCommand()` does this, falls back to the
+   Windows 8.3 short name when the path holds a space, and returns null when
+   there is no space-free spelling (setup then skips Muse with a message
+   instead of writing a hook that can never fire).
+2. **stdout starting with `[` or `{` is parsed as hook JSON.** The normal
+   status line `[ai-agent-bell] Task complete — alarm x1 ...` made Muse mark
+   EVERY ring a failed hook (`malformed_output: hook stdout started as JSON
+   but did not parse`). The Muse hook therefore runs with `--quiet`. Muse
+   captures hook stdout rather than showing it, so nothing is lost.
+3. **`schema_version` is mandatory.** Without it Muse rejects the whole
+   settings file (`malformed settings file`) and every command fails, so a
+   file setup creates carries `"schema_version": 1`. A UTF-8 BOM also breaks
+   it (`expected value at line 1 column 1`) — our atomic writer adds none.
+4. **The native `handlers` + `args` shape is user-tier-invalid.** It parses
+   but is silently dropped (confirmed: `hook/list` returns no row for it).
+   `args` belongs to PLUGIN hooks. Only the foreign shape works in settings.
+5. **Only hook FAILURES are persisted** to the session log
+   (`~/.local/share/muse/sessions/<y>/<m>/<d>/<id>/session.jsonl`, event kinds
+   `hook_run_started` / `hook_run_terminal` with `status`, `exit_code`,
+   `stdout`, `stderr`). A clean run leaves no record, so "no hook record"
+   means success, not silence — prove ringing a different way.
+6. **Hook env is cleared** to a small allowlist (`PATH`/`Path`, `PATHEXT`,
+   `COMSPEC`, `TEMP`, `TMP`, `SystemRoot`, `windir`, `MUSE_SESSION_ID`,
+   `MUSE_THREAD_ID`). `PATH` IS present, so a bare `node` resolves.
+7. **No `muse hooks` command exists** (the docs say so explicitly); hooks load
+   at session start, so a new session is needed after `setup`.
+8. `Notification` gets no matcher: Muse documents it as firing only when the
+   agent needs approval, and an unverified matcher would silently drop every
+   ring instead of narrowing it. `PermissionRequest` is deliberately unmapped
+   so one approval cannot ring twice.
+
+Live proof the bell rings from Muse (2026-12-23): a real `Stop` hook ran the
+installed engine and a wrapper recorded `exit=0 stdout="" stderr=""`, with no
+failure record in the session log. `npm run ring-check` does NOT cover Muse —
+it drives opencode only.
 
 ## The ring is sacred (hard rule — added 2026-10-18, after the SECOND silence incident)
 
@@ -303,6 +359,13 @@ cooldowns, guards, `setup`):
 
 ## Release state
 
+- `1.2.0` (committed 2026-12-23) — Muse Code support: KNOWN_TOOLS now
+  `opencode, claude, codex, muse`; new `setupMuse`/`uninstallMuse`/
+  `doctorMuse` in lib/integrations.js; `engine.museHookCommand()` +
+  `shortPathWin()`; `cliFromCommand()` now also parses the unquoted form;
+  `muse:` arrays in all four detectors. Evidence: npm test all PASS
+  (21 new muse checks), live muse 1.5.4 Stop hook ran the engine clean.
+  Published to npm: check with `npm view ai-agent-bell version`.
 - `1.1.0` (prepared 2026-11-28, NOT yet published/committed): Claude hooks
   fix, engine copy (no npx), real key-stop off, doctor/uninstall, pwsh/WSL/
   PipeWire/canberra fallbacks, async toast, crash-proof spawns, lock sweep,

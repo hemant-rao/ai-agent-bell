@@ -18,5 +18,7 @@ module.exports = {
     opencode: ['session.execution.failed', 'session.error'],
     claude: ['StopFailure'],
     codex: [],
+    // Muse Code: "runs once when a turn ends in a final model failure".
+    muse: ['StopFailure'],
   },
 };

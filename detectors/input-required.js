@@ -28,5 +28,9 @@ module.exports = {
     ],
     claude: ['Notification'],
     codex: ['PermissionRequest'],
+    // Muse Code documents Notification as "the agent needs your approval".
+    // PermissionRequest is deliberately NOT listed: both fire for the same
+    // approval, and two entries would ring twice for one prompt.
+    muse: ['Notification'],
   },
 };
