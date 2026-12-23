@@ -104,7 +104,20 @@ function run(cmd, args, opts = {}) {
   return spawnSync([quoteIfNeeded(cmd), ...args.map(quoteIfNeeded)].join(' '), { ...base, shell: true });
 }
 
-const HOME_ENV = (home) => ({ ...process.env, USERPROFILE: home, HOME: home });
+const HOME_ENV = (home) => {
+  // A throwaway HOME is only throwaway if nothing still points outside it.
+  // opencode resolves its config and data dirs through the XDG vars on
+  // Linux, so inheriting a stray XDG_CONFIG_HOME would have setup write to
+  // <home>/.config/opencode while the host reads somewhere else entirely —
+  // the plugin file exists, the server loads 116 builtins, and ours never
+  // appears. Pin them to the throwaway HOME instead of inheriting.
+  const env = { ...process.env, USERPROFILE: home, HOME: home };
+  env.XDG_CONFIG_HOME = path.join(home, '.config');
+  env.XDG_DATA_HOME = path.join(home, '.local', 'share');
+  env.XDG_STATE_HOME = path.join(home, '.local', 'state');
+  env.XDG_CACHE_HOME = path.join(home, '.cache');
+  return env;
+};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function tail(s, n = 800) {
@@ -229,10 +242,28 @@ function bellEntries(result) {
 }
 // A red canary has to say WHY on its own: how long we waited, how big the
 // registry got, and what our entry looked like if it was there at all.
-function missDetail(result, entries) {
+function missDetail(result, entries, ctx) {
   if (entries.length) return JSON.stringify(entries);
-  const total = result.ok && result.list && Array.isArray(result.list.data) ? result.list.data.length : 0;
-  return 'no ai-agent-bell entry after the full wait (registry held ' + total + ' plugins)';
+  const data = result.ok && result.list && Array.isArray(result.list.data) ? result.list.data : [];
+  const lines = ['no ai-agent-bell entry after the full wait (registry held ' + data.length + ' plugins)'];
+  if (ctx && ctx.pluginFile) {
+    lines.push('plugin file on disk: ' + ctx.pluginFile + ' -> ' + (fs.existsSync(ctx.pluginFile) ? 'present' : 'MISSING'));
+  }
+  if (ctx && ctx.configFile) {
+    lines.push('opencode.json: ' + ctx.configFile + ' -> ' + (fs.existsSync(ctx.configFile) ? 'present' : 'MISSING'));
+  }
+  // Any plugin loaded from outside opencode's own install is a sibling of
+  // ours: if none exist, the host is not reading our config dir at all.
+  const external = data
+    .filter((p) => p && p.source && p.source.path && !/node_modules[\\/]@opencode/.test(String(p.source.path)))
+    .slice(0, 5)
+    .map((p) => p.id + '@' + p.source.path);
+  lines.push('non-builtin plugins seen: ' + (external.length ? external.join(', ') : 'none'));
+  if (ctx && ctx.logFile && fs.existsSync(ctx.logFile)) {
+    const rows = fs.readFileSync(ctx.logFile, 'utf8').split(/\r?\n/).filter((l) => /plugin/i.test(l));
+    lines.push('opencode.log plugin rows:\n' + (rows.length ? tail(rows.join('\n'), 1200) : '(none)'));
+  }
+  return lines.join('\n');
 }
 function isActive(p) {
   return !!(p.state && p.state.status === 'active');
@@ -254,6 +285,8 @@ async function main() {
   const env = HOME_ENV(tmpHome);
   const consumer = path.join(tmpWork, 'consumer');
   const pluginFile = path.join(tmpHome, '.config', 'opencode', 'plugins', 'ai-agent-bell.js');
+  const configFile = path.join(tmpHome, '.config', 'opencode', 'opencode.json');
+  const logFile = path.join(tmpHome, '.local', 'share', 'opencode', 'log', 'opencode.log');
   try {
     note('throwaway HOME: ' + tmpHome);
     const version = run(OPENCODE, ['--version'], { env, timeout: 30000 });
@@ -310,7 +343,7 @@ async function main() {
     check(
       'setup copy loads as ACTIVE on the real server',
       entriesA.some(wantA),
-      missDetail(cycleA, entriesA)
+      missDetail(cycleA, entriesA, { pluginFile, logFile })
     );
 
     // 4. Real host load, phase B: package only (duplicate IDs are rejected,
@@ -330,12 +363,11 @@ async function main() {
       check(
         'installed package loads as ACTIVE on the real server',
         entriesB.some(wantB),
-        missDetail(cycleB, entriesB)
+        missDetail(cycleB, entriesB, { configFile, logFile })
       );
     }
 
     // 5. The log is the ground truth for load failures, whatever the list says.
-    const logFile = path.join(tmpHome, '.local', 'share', 'opencode', 'log', 'opencode.log');
     if (fs.existsSync(logFile)) {
       const log = fs.readFileSync(logFile, 'utf8');
       const failed = log
